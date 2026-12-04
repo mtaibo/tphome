@@ -144,5 +144,14 @@ namespace Settings {
         if (sizeConfig != sizeof(Config) || sizePrefs != sizeof(Prefs) || sizeState != sizeof(State)) defaults();
     }
 
-    void setup() {load();}
+    void setup() {
+        load();
+
+        /* A build that knows its own version reports it, so a switch flashed by hand
+         * doesn't say 0.0.0 and an OTA shows the new image really booted */
+        #if defined(FIRMWARE_VERSION)
+            const uint8_t built[] = {FIRMWARE_VERSION};
+            memcpy(config.version, built, 3);
+        #endif
+    }
 }
