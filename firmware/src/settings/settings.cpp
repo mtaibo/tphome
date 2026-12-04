@@ -6,7 +6,12 @@
 #include "diagnostics.h"
 #include "hardware/board.h"
 
-#include <Preferences.h> // Lib to save information on flash memory
+#if defined(DEVICE_HARDWARE_ESP8266)
+    #include <Preferences.h> // Lib to save information on flash memory
+#else
+    #include "hardware/bk7231n/storage.h"
+    using Preferences = KvStorage;
+#endif
 
 namespace Settings {
     
@@ -18,10 +23,12 @@ namespace Settings {
     Preferences storage;
 
     void reboot() {
-        Hardware::relaysOff(); // Never leave a relay on through the wait below
+        #if defined(DEVICE_TYPE_BLIND)
+            Hardware::relaysOff(); // Never leave a motor running through the wait below
+        #endif
         Leds::off();
         delay(3000);
-        ESP.restart();
+        Hardware::restart();
     }
 
     // Clear every division on the storage to set
@@ -55,6 +62,9 @@ namespace Settings {
             prefs.downPosition = Defaults::DOWN_POSITION;
             prefs.invertedRelays = Defaults::INVERTED_RELAYS;
             state.currentPosition = Defaults::START_POSITION;
+        #elif defined(DEVICE_TYPE_LIGHT)
+            prefs.powerOn = Defaults::POWER_ON;
+            state.on = 0;
         #endif
         
         save();

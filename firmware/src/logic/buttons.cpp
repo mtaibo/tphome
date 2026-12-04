@@ -11,9 +11,13 @@ namespace Buttons {
     };
 
     /* Array that store every button with its corresponding next action */
-    static ButtonState _states[3] = {
-        {Pins::BTN_TOP, NONE}, {Pins::BTN_MID, NONE}, {Pins::BTN_BTM, NONE}
-    };
+    #if defined(DEVICE_TYPE_BLIND)
+        static ButtonState _states[] = {
+            {Pins::BTN_TOP, NONE}, {Pins::BTN_MID, NONE}, {Pins::BTN_BTM, NONE}
+        };
+    #elif defined(DEVICE_TYPE_LIGHT)
+        static ButtonState _states[] = {{Pins::BTN_TOUCH, NONE}};
+    #endif
 
     /* Private function to translate duration to Action */
     static Action _translate(uint16_t duration) {
@@ -25,9 +29,13 @@ namespace Buttons {
 
     /* Function that introduce next action to the button struct array */
     void update() {
-        _states[0].action = _translate(Hardware::BtnTop::getDuration());
-        _states[1].action = _translate(Hardware::BtnMid::getDuration());
-        _states[2].action = _translate(Hardware::BtnBtm::getDuration());
+        #if defined(DEVICE_TYPE_BLIND)
+            _states[0].action = _translate(Hardware::BtnTop::getDuration());
+            _states[1].action = _translate(Hardware::BtnMid::getDuration());
+            _states[2].action = _translate(Hardware::BtnBtm::getDuration());
+        #elif defined(DEVICE_TYPE_LIGHT)
+            _states[0].action = _translate(Hardware::BtnTouch::getDuration());
+        #endif
     }
 
     /* Function that handles each button action based on buttons state array */

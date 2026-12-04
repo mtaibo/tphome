@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-ENVS=(blind_esp8266 blind_bk7231n light_bk7231)
+ENVS=(blind_esp8266 light_bk7231) # blind_bk7231n has no pin map yet
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$ROOT/.env"
 CREDENTIALS_H="$(dirname "$0")/include/settings/credentials.h"

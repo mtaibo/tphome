@@ -29,6 +29,9 @@ namespace Defaults {
     static constexpr uint16_t LONG_PULSE       = 500;  // 5.00s
     static constexpr uint16_t SHORT_PULSE      = 200;  // 2.00s
 
+    /* --- Light --- */
+    static constexpr uint8_t POWER_ON         = 2;     // Settings::POWER_ON_LAST, back as it was after a power cut
+
     /* --- Initial State --- */
     static constexpr uint16_t START_POSITION   = 10000; // 100.00%
     static constexpr bool IS_MOVING            = false;

@@ -16,6 +16,9 @@
 void setup() {
     Settings::setup();
     Hardware::setup();
+    #if defined(DEVICE_TYPE_LIGHT)
+        Lights::setup(); // Before the network, so the light is back right after a power cut
+    #endif
     Network::setup();
 }
 

@@ -1,5 +1,5 @@
-#ifndef WIFI_H
-#define WIFI_H
+#ifndef STATION_H
+#define STATION_H
 
 namespace Wifi {
     void setup();
@@ -7,4 +7,4 @@ namespace Wifi {
     bool isConnected();
 }
 
-#endif // WIFI_H
+#endif // STATION_H

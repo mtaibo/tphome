@@ -38,6 +38,7 @@ namespace Hardware { // Hardware for ESP8266
     /* Why the chip last started: 0 power on, 1 hw watchdog, 2 exception,
      * 3 sw watchdog, 4 software restart, 5 deep sleep wake, 6 reset pin */
     uint8_t resetReason();
+    void restart();
 
     // --- GLOBAL SETUP ---
     void setup();

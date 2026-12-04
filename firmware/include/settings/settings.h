@@ -39,8 +39,18 @@ namespace Settings {
         };
 
     #elif defined(DEVICE_TYPE_LIGHT)
-        struct __attribute__((__packed__)) Prefs {};
-        struct __attribute__((__packed__)) State {};
+
+        /* What the light does when the switch powers up */
+        enum PowerOn : uint8_t { POWER_ON_OFF = 0, POWER_ON_ON = 1, POWER_ON_LAST = 2 };
+
+        struct __attribute__((__packed__)) Prefs {
+            uint8_t powerOn;
+        };
+
+        struct __attribute__((__packed__)) State {
+            uint8_t on;
+        };
+
     #endif
 
     extern Config config;

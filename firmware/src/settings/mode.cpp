@@ -1,6 +1,10 @@
 #include "mode.h"
 #include "leds.h"
 
+#if defined(DEVICE_TYPE_LIGHT)
+    #include "lights.h"
+#endif
+
 namespace Mode {
 
     static Value current = NORMAL;
@@ -11,23 +15,42 @@ namespace Mode {
 
         if (mode == current) return;
 
-        if (mode == NORMAL) {
-            if (current == LOCKED) Hardware::enableLight();
-            Leds::set(Pins::LED_TOP, Leds::OFF);
-            Leds::set(Pins::LED_MID, Leds::OFF);
-            Leds::set(Pins::LED_BTM, Leds::OFF);
-            Leds::set(Pins::LED_GREEN, Leds::OFF);
-        }
+        #if defined(DEVICE_TYPE_BLIND)
 
-        else if (mode == CONNECTION) {
-            Leds::set(Pins::LED_TOP, Leds::BLINK);
-            Leds::set(Pins::LED_MID, Leds::ON);
-            Leds::set(Pins::LED_BTM, Leds::ON);
-            Leds::set(Pins::LED_GREEN, Leds::OFF);
-        }
+            if (mode == NORMAL) {
+                if (current == LOCKED) Hardware::enableLight();
+                Leds::set(Pins::LED_TOP, Leds::OFF);
+                Leds::set(Pins::LED_MID, Leds::OFF);
+                Leds::set(Pins::LED_BTM, Leds::OFF);
+                Leds::set(Pins::LED_GREEN, Leds::OFF);
+            }
 
-        else if (mode == LOCKED) Leds::off(); // Backlight too
+            else if (mode == CONNECTION) {
+                Leds::set(Pins::LED_TOP, Leds::BLINK);
+                Leds::set(Pins::LED_MID, Leds::ON);
+                Leds::set(Pins::LED_BTM, Leds::ON);
+                Leds::set(Pins::LED_GREEN, Leds::OFF);
+            }
 
-        current = mode;
+            else if (mode == LOCKED) Leds::off(); // Backlight too
+
+            current = mode;
+
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            const Value previous = current;
+            current = mode; // Before showState(), it only draws in NORMAL
+
+            if (mode == NORMAL) {
+                if (previous == LOCKED) Hardware::enableLight();
+                Leds::set(Pins::LED_NET, Leds::OFF); // Network::update sets it again
+                Lights::showState();
+            }
+
+            else if (mode == CONNECTION) Leds::set(Pins::LED_STATE, Leds::OFF); // LED_NET from Network::update
+
+            else if (mode == LOCKED) Leds::off(); // Backlight too
+
+        #endif
     }
 }

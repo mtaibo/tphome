@@ -1,5 +1,11 @@
-#include <ESP8266WiFi.h>
-#include <ESP8266WebServer.h>
+#if defined(DEVICE_HARDWARE_ESP8266)
+    #include <ESP8266WiFi.h>
+    #include <ESP8266WebServer.h>
+    using WebServer = ESP8266WebServer;
+#else
+    #include <WiFi.h>
+    #include <WebServer.h>
+#endif
 
 #include "ap.h"
 #include "settings.h"
@@ -10,7 +16,7 @@ namespace AP {
     /* The AP keeps the radio transmitting nonstop, give up and reboot if nobody configures it */
     static constexpr uint32_t CONFIG_WINDOW = 10UL * 60UL * 1000UL; // 10 min
     
-    static ESP8266WebServer server(80);
+    static WebServer server(80);
 
     static const char WEB_PAGE[] PROGMEM = R"rawliteral(
     <!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>
@@ -39,10 +45,15 @@ namespace AP {
 
     void start() {
         
-        Leds::set(Pins::LED_TOP, Leds::OFF);
-        Leds::set(Pins::LED_GREEN, Leds::ON);
-        Leds::set(Pins::LED_MID, Leds::OFF);
-        Leds::set(Pins::LED_BTM, Leds::OFF);
+        #if defined(DEVICE_TYPE_BLIND)
+            Leds::set(Pins::LED_TOP, Leds::OFF);
+            Leds::set(Pins::LED_GREEN, Leds::ON);
+            Leds::set(Pins::LED_MID, Leds::OFF);
+            Leds::set(Pins::LED_BTM, Leds::OFF);
+        #elif defined(DEVICE_TYPE_LIGHT)
+            Leds::set(Pins::LED_STATE, Leds::OFF);
+            Leds::set(Pins::LED_NET, Leds::ON);
+        #endif
 
         WiFi.mode(WIFI_AP);
         WiFi.softAP(Settings::config.deviceID);

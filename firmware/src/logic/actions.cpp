@@ -69,6 +69,27 @@ namespace Actions {
                 }
             }
 
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            /* Locked by an admin, touches are dropped (connection mode included) */
+            if (Mode::is(Mode::Value::LOCKED)) return;
+
+            auto action = Buttons::getAction(Pins::BTN_TOUCH);
+            if (!action) return;
+
+            /* One button: short starts the config AP, medium reboots, long goes back */
+            if (Mode::is(Mode::Value::CONNECTION)) {
+                if (action == Buttons::SHORT) AP::start();
+                else if (action == Buttons::MEDIUM) Settings::reboot();
+                else if (action == Buttons::LONG) Mode::set(Mode::Value::NORMAL);
+            }
+
+            /* A touch switches the light, holding it 5 s enters connection mode */
+            else {
+                if (action == Buttons::LONG) Mode::set(Mode::Value::CONNECTION);
+                else Lights::toggle();
+            }
+
         #endif
     }
 }

@@ -22,6 +22,10 @@ namespace Hardware {
         return (uint8_t) ESP.getResetInfoPtr()->reason;
     }
 
+    void restart() {
+        ESP.restart();
+    }
+
     void setup() {
 
         LedGreen::setup();

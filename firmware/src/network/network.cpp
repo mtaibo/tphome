@@ -3,7 +3,7 @@
 #include "network.h"
 #include "settings.h"
 #include "commands.h"
-#include "wifi.h"
+#include "station.h"
 #include "mqtt.h"
 #include "mode.h"
 #include "leds.h"
@@ -43,17 +43,43 @@ namespace Network {
         if (isConnected()) _lastOnline = now;
         else if (!busy && !Mode::is(Mode::Value::CONNECTION) && now - _lastOnline >= OFFLINE_REBOOT) Settings::reboot();
 
-        if (Mode::is(Mode::Value::NORMAL)) {
-            if (isConnected()) Leds::set(Pins::LED_GREEN, Leds::OFF);
-            else Leds::set(Pins::LED_GREEN, Leds::ON);
-        }
+        #if defined(DEVICE_TYPE_BLIND)
 
-        if (Mode::is(Mode::Value::CONNECTION)) {
-            if (Wifi::isConnected()) Leds::set(Pins::LED_MID, Leds::BLUE);
-            else Leds::set(Pins::LED_MID, Leds::RED);
+            if (Mode::is(Mode::Value::NORMAL)) {
+                if (isConnected()) Leds::set(Pins::LED_GREEN, Leds::OFF);
+                else Leds::set(Pins::LED_GREEN, Leds::ON);
+            }
 
-            if (Mqtt::isConnected()) Leds::set(Pins::LED_BTM, Leds::BLUE);
-            else Leds::set(Pins::LED_BTM, Leds::RED);
-        }
+            if (Mode::is(Mode::Value::CONNECTION)) {
+                if (Wifi::isConnected()) Leds::set(Pins::LED_MID, Leds::BLUE);
+                else Leds::set(Pins::LED_MID, Leds::RED);
+
+                if (Mqtt::isConnected()) Leds::set(Pins::LED_BTM, Leds::BLUE);
+                else Leds::set(Pins::LED_BTM, Leds::RED);
+            }
+
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            /* One network led: in normal mode on while offline, like the blinds' green one.
+             * In connection mode it blinks fast without WiFi, slow without MQTT, solid when both are up */
+            static int8_t shown = -1; // Blinking restarts on every Leds::set, only set it on changes
+
+            if (Mode::is(Mode::Value::NORMAL)) {
+                shown = -1;
+                Leds::set(Pins::LED_NET, isConnected() ? Leds::OFF : Leds::ON);
+            }
+
+            else if (Mode::is(Mode::Value::CONNECTION)) {
+                const int8_t status = isConnected() ? 2 : Wifi::isConnected() ? 1 : 0;
+                if (status != shown) {
+                    shown = status;
+                    if (status == 2) Leds::set(Pins::LED_NET, Leds::ON);
+                    else Leds::set(Pins::LED_NET, Leds::BLINK, status == 1 ? Leds::SLOW : Leds::FAST);
+                }
+            }
+
+            else shown = -1;
+
+        #endif
     }
 }

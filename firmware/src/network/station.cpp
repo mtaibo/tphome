@@ -1,6 +1,6 @@
 #include <Arduino.h>
 
-#include "wifi.h"
+#include "station.h"
 #include "settings.h"
 #include "hardware/board.h"
 
