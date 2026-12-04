@@ -43,7 +43,7 @@ class Update(BaseModel): # Receiving model to update device prefs
 class ConfigureDevice(BaseModel): # 
     id: str
     mac: str
-    prefs: Union[BlindPrefs, dict]
+    prefs: Union[BlindPrefs, dict] = {}  # Lights have none, the panel leaves it out
 
 
 # AUX FUNCTIONS
