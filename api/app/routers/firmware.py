@@ -91,8 +91,10 @@ def list_firmware(session: Session = Depends(get_session)):
 def activate_firmware(fw_id: int, session: Session = Depends(get_session)):
     fw = _get_firmware(fw_id, session)
 
-    # One active firmware per target: lights and blinds update from different binaries
-    session.exec(update(FirmwareInfo).where(FirmwareInfo.active == True, FirmwareInfo.target == fw.target).values(active=False))
+    # One active firmware for the lights and one for the rest: they update from different
+    # binaries. Blinds were uploaded as both "blind" and "blinds", so anything but lights is one group
+    same = FirmwareInfo.target == "lights" if fw.target == "lights" else FirmwareInfo.target != "lights"
+    session.exec(update(FirmwareInfo).where(FirmwareInfo.active == True, same).values(active=False))
     fw.active = True
     session.add(fw)
     session.commit()
