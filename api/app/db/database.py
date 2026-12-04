@@ -9,6 +9,10 @@ engine = create_engine(DATABASE_URL)
 # Columns added after the table was first created, create_all() doesn't add them
 _ADDED_COLUMNS = {
     "blind": {"locked": "BOOLEAN NOT NULL DEFAULT 0"},
+    "light": {
+        "locked":   "BOOLEAN NOT NULL DEFAULT 0",
+        "power_on": "INTEGER NOT NULL DEFAULT 2",
+    },
 }
 
 

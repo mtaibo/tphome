@@ -46,7 +46,15 @@ class Blind(SQLModel, table=True):
 
 class Light(SQLModel, table=True):
     id: str = Field(foreign_key="device.id", primary_key=True)
+
+    # Prefs: what the light does when the switch powers up, 0 off, 1 on, 2 as it was
+    power_on: int = 2
+
+    # State
     on: bool = False
+
+    # Admin lock, same as the blinds'
+    locked: bool = False
 
 
 class FirmwareInfo(SQLModel, table=True):

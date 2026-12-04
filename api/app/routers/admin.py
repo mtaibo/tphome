@@ -4,7 +4,7 @@ from db.database import get_session
 from db.models import Device, Blind
 from pydantic import BaseModel
 from auth import require_admin
-from lock import CMD_SET_LOCK, MIN_FIRMWARE, supports_lock, is_locked, ensure_unlocked
+from lock import CMD_SET_LOCK, MIN_FIRMWARE, supports_lock, is_locked, ensure_unlocked, lockable
 import struct
 import mqtt
 import update
@@ -73,8 +73,8 @@ def ota(id: str, version: str, session: Session = Depends(get_session)):
     for name, value in [("major", major), ("minor", minor), ("patch", patch)]:
         if not (0 <= value <= 255): raise HTTPException(status_code=422, detail=f"Version {name} must be between 0 and 255")
 
-    # Older firmware ignores the lock, a locked switch would come back unlocked
-    if (major, minor, patch) < MIN_FIRMWARE and is_locked(id, session):
+    # Older blind firmware ignores the lock, a locked switch would come back unlocked
+    if id[0] == "B" and (major, minor, patch) < MIN_FIRMWARE and is_locked(id, session):
         raise HTTPException(status_code=423, detail="Device locked by an admin, older firmware can't keep the lock")
 
     # Pack every part of the version code as three unsigned int bytes
@@ -117,14 +117,14 @@ def set_position(id: str, value: int, session: Session = Depends(get_session)):
 
 def _set_lock(id: str, locked: bool, session: Session):
     device = _get_device(id, session)
-    blind = session.exec(select(Blind).where(Blind.id == id)).first()
-    if not blind:
-        raise HTTPException(status_code=422, detail="Only blinds can be locked")
-    if not supports_lock(device.firmware_version):
+    row = lockable(id, session)
+    if not row:
+        raise HTTPException(status_code=422, detail="Only blinds and lights can be locked")
+    if not supports_lock(id, device.firmware_version):
         raise HTTPException(status_code=409, detail=f"Firmware {device.firmware_version} doesn't support the lock, update it to 2.3.0 or later and refresh its info")
 
-    blind.locked = locked
-    session.add(blind)
+    row.locked = locked
+    session.add(row)
     session.commit()
 
     # The switch answers with its info, which confirms the lock (see mqtt._update_device_info)

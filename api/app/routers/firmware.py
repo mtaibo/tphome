@@ -33,8 +33,10 @@ async def upload_firmware(
     notes: str = Form(""),
     session: Session = Depends(get_session),
 ):
-    if not file.filename.endswith(".bin"):
-        raise HTTPException(status_code=400, detail="Only .bin files are allowed")
+    # .bin for the ESP8266, .uf2 for BK7231N (LibreTiny only installs UF2 over the air).
+    # Both are kept as <id>.bin, the switch gets the bytes as they were uploaded
+    if not file.filename.endswith((".bin", ".uf2")):
+        raise HTTPException(status_code=400, detail="Only .bin or .uf2 files are allowed")
 
     fw = FirmwareInfo(
         name=name,
@@ -89,7 +91,8 @@ def list_firmware(session: Session = Depends(get_session)):
 def activate_firmware(fw_id: int, session: Session = Depends(get_session)):
     fw = _get_firmware(fw_id, session)
 
-    session.exec(update(FirmwareInfo).where(FirmwareInfo.active == True).values(active=False))
+    # One active firmware per target: lights and blinds update from different binaries
+    session.exec(update(FirmwareInfo).where(FirmwareInfo.active == True, FirmwareInfo.target == fw.target).values(active=False))
     fw.active = True
     session.add(fw)
     session.commit()
@@ -112,8 +115,11 @@ def delete_firmware(fw_id: int, session: Session = Depends(get_session)):
 
 
 @router.get("/firmware")
-def serve_firmware(session: Session = Depends(get_session)):
-    active = session.exec(select(FirmwareInfo).where(FirmwareInfo.active == True)).first()
+def serve_firmware(target: str | None = None, session: Session = Depends(get_session)):
+    # Lights ask for ?target=lights; the blinds have always fetched plain /firmware
+    query = select(FirmwareInfo).where(FirmwareInfo.active == True)
+    query = query.where(FirmwareInfo.target == target) if target else query.where(FirmwareInfo.target != "lights")
+    active = session.exec(query).first()
     if not active:
         raise HTTPException(status_code=404, detail="No active firmware")
 

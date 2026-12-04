@@ -13,6 +13,11 @@ CMD_STOP  = 0xC2
 CMD_PING  = 0xC3
 CMD_STATE = 0xC4
 
+# Lights take the same bytes: up turns on, down turns off, stop toggles
+CMD_ON     = CMD_UP
+CMD_OFF    = CMD_DOWN
+CMD_TOGGLE = CMD_STOP
+
 
 def _get_device(id: str, session: Session) -> Device:
     device = session.exec(select(Device).where(Device.id == id)).first()
@@ -71,3 +76,29 @@ def set_pos(id: str, value: int, session: Session = Depends(get_session)):
     ensure_unlocked(id, session)
     _cmd(id, value)
     return {"sent": "SET", "value": value, "device": id}
+
+# LIGHTS
+
+
+def _light_cmd(id: str, byte: int, name: str, session: Session):
+    device = _get_device(id, session)
+    if device.id[0] != "L":
+        raise HTTPException(status_code=422, detail="Not a light")
+    ensure_unlocked(id, session)
+    _cmd(id, byte)
+    return {"sent": name, "device": id}
+
+
+@router.post("/on")
+def on(id: str, session: Session = Depends(get_session)):
+    return _light_cmd(id, CMD_ON, "ON", session)
+
+
+@router.post("/off")
+def off(id: str, session: Session = Depends(get_session)):
+    return _light_cmd(id, CMD_OFF, "OFF", session)
+
+
+@router.post("/toggle")
+def toggle(id: str, session: Session = Depends(get_session)):
+    return _light_cmd(id, CMD_TOGGLE, "TOGGLE", session)

@@ -1,6 +1,6 @@
 from sqlmodel import Session, select
 from db.database import engine
-from db.models import Device, Blind, Config, DeviceLog
+from db.models import Device, Blind, Light, Config, DeviceLog
 from connections import manager
 
 import paho.mqtt.client as mqtt
@@ -28,14 +28,20 @@ def _push(event: str, data: dict):
 
 # --- Payload decoders ---
 
-def _decode_state_msg(payload: bytes) -> tuple[str, str]:
+# Light info: id (3) + version (3) + MAC (2) + power_on (1) + locked (1)
+LIGHT_INFO_LEN = 10
+
+
+def _decode_state_msg(payload: bytes, device_id: str = "") -> tuple[str, str]:
+    is_light = device_id[:1] == "L"
     if len(payload) == 1 and payload[0] == 0x01: return "PING", ""
     # Firmware before 2.2.0 sent the will message with stack garbage after 0xFF
     if payload and payload[0] == 0xFF: return "LWT_OFFLINE", "" if len(payload) == 1 else f"{len(payload)}B"
     if len(payload) == 2:
+        if is_light: return "STATE", "on" if payload[0] else "off"
         motor_names = {0: "IDLE", 1: "WAITING", 2: "MOVING", 3: "STOPPING"}
         return "STATE", f"pos={payload[0]}% state={motor_names.get(payload[1], payload[1])}"
-    if len(payload) >= 15:
+    if len(payload) >= 15 or (is_light and len(payload) >= LIGHT_INFO_LEN):
         return "DEVICE_INFO", f"{len(payload)}B"
     return "UNKNOWN", ""
 
@@ -66,7 +72,7 @@ def _decode_log_msg(payload: bytes) -> tuple[str, str]:
 
 def _decode_incoming(topic_parts: list, payload: bytes) -> tuple[str, str]:
     suffix = topic_parts[2] if len(topic_parts) > 2 else ""
-    if suffix == "s": return _decode_state_msg(payload)
+    if suffix == "s": return _decode_state_msg(payload, topic_parts[1] if len(topic_parts) > 1 else "")
     if suffix == "l": return _decode_log_msg(payload)
     return suffix.upper(), ""
 
@@ -77,6 +83,10 @@ def _decode_outgoing(topic: str, payload: bytes) -> tuple[str, str]:
     if suffix == "c":
         if not payload: return "EMPTY", ""
         cmd = payload[0]
+        if len(parts) > 1 and parts[1][:1] == "L":
+            if cmd <= 100: return ("ON" if cmd else "OFF"), ""
+            names = {0xC0: "ON", 0xC1: "OFF", 0xC2: "TOGGLE", 0xC3: "PING", 0xC4: "GET_STATE"}
+            return names.get(cmd, f"CMD_0x{cmd:02X}"), ""
         if cmd <= 100: return "SET_POSITION", f"pos={cmd}%"
         names = {0xC0: "UP", 0xC1: "DOWN", 0xC2: "STOP", 0xC3: "PING", 0xC4: "GET_STATE"}
         return names.get(cmd, f"CMD_0x{cmd:02X}"), ""
@@ -192,6 +202,32 @@ def on_message(client, userdata, message):
         _push("device_online", {"id": device_id})
         return
 
+    # Light state: on (100) or off (0), and a byte kept at 0
+    if len(payload) == 2 and device_id[0] == "L":
+        _update_light_state(device_id, on=payload[0] > 0)
+        _push("device_state", {"id": device_id, "state": {"on": payload[0] > 0}})
+        return
+
+    # Light info
+    if len(payload) >= LIGHT_INFO_LEN and device_id[0] == "L":
+        try:
+            unpacked = struct.unpack("<BBB3s2sBB", payload[:LIGHT_INFO_LEN])
+        except struct.error as e:
+            print(f"Error decodificando payload de {device_id}: {e}")
+            return
+        info = {
+            "id": f"{chr(unpacked[0])}{unpacked[1]:02d}{unpacked[2]:02d}",
+            "hardware": {
+                "mac":              unpacked[4].hex(':'),
+                "firmware_version": unpacked[3].hex('.'),
+            },
+            "prefs":  {"power_on": unpacked[5]},
+            "locked": unpacked[6] == 1,
+        }
+        _update_device_info(device_id, info)
+        _push("device_info", info)
+        return
+
     # State update — position + motor state
     if len(payload) == 2:
         _update_state(device_id, position=payload[0], motor_state=payload[1])
@@ -272,7 +308,34 @@ def _update_state(id: str, position: int, motor_state: int):
         session.commit()
 
 
+def _update_light_state(id: str, on: bool):
+    from datetime import datetime
+    with Session(engine) as session:
+        device = session.exec(select(Device).where(Device.id == id)).first()
+        light  = session.exec(select(Light).where(Light.id == id)).first()
+        if not device or not light:
+            print("LOG: Light to update state was not found")
+            return
+        device.online = True
+        device.last_seen = datetime.now()
+        light.on = on
+        session.add(device)
+        session.add(light)
+        session.commit()
+
+
+def _reconcile_lock(device_id: str, row, info: dict):
+    """The admin's choice wins: a switch that disagrees (it missed the command while
+    offline, or its storage was wiped) is sent the lock again"""
+    if "locked" not in info: return
+    if info["locked"] != row.locked:
+        publish(f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if row.locked else 0]))
+    else:
+        push_lock(device_id, row.locked, confirmed=True)
+
+
 def _update_device_info(device_id: str, info: dict):
+    light_locked = None
     with Session(engine) as session:
         device = session.exec(select(Device).where(Device.id == device_id)).first()
         if not device:
@@ -302,13 +365,7 @@ def _update_device_info(device_id: str, info: dict):
                 except (KeyError, struct.error) as e:
                     print(f"[MQTT] Drift correction failed for {device_id}: {e}")
 
-            # The admin's choice wins: a switch that disagrees (it missed the command while
-            # offline, or its storage was wiped) is sent the lock again
-            if "locked" in info:
-                if info["locked"] != blind.locked:
-                    publish(f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if blind.locked else 0]))
-                else:
-                    push_lock(device_id, blind.locked, confirmed=True)
+            _reconcile_lock(device_id, blind, info)
 
             blind.up_time        = device_prefs["up_time"]
             blind.down_time      = device_prefs["down_time"]
@@ -316,8 +373,19 @@ def _update_device_info(device_id: str, info: dict):
             blind.inverted_relays = device_prefs["inverted_relays"]
             session.add(blind)
 
+        elif device.id[0] == "L":
+            light = session.exec(select(Light).where(Light.id == device_id)).first()
+            if light:
+                light.power_on = info["prefs"]["power_on"]
+                session.add(light)
+                light_locked = light.locked
+
         session.add(device)
         session.commit()
+
+    # After the commit: publishing logs the message, which needs the database unlocked
+    if device_id[0] == "L" and light_locked is not None:
+        _reconcile_lock(device_id, Light(id=device_id, locked=light_locked), info)
 
 
 def push_lock(device_id: str, locked: bool, confirmed: bool):
@@ -329,9 +397,9 @@ def _resend_lock(device_id: str):
     so it's sent again whenever the switch reconnects. The switch answers with its info."""
     with Session(engine) as session:
         device = session.exec(select(Device).where(Device.id == device_id)).first()
-        blind  = session.exec(select(Blind).where(Blind.id == device_id)).first()
-        if not device or not blind or not lock.supports_lock(device.firmware_version): return
-        locked = blind.locked
+        row    = lock.lockable(device_id, session)
+        if not device or not row or not lock.supports_lock(device_id, device.firmware_version): return
+        locked = row.locked
     publish(f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if locked else 0]))
 
 

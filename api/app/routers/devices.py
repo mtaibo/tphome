@@ -75,6 +75,7 @@ def _build_response(device: Device, session: Session) -> Response:
         light = session.exec(select(Light).where(Light.id == device.id)).first()
         if light:
             state = {"on": light.on}
+            prefs = {"power_on": light.power_on}
 
     return Response(
         id=device.id,
@@ -162,6 +163,7 @@ def get_lights(session: Session = Depends(get_session)):
             "map":        cfg.get("map", {}),
             "state":      state,
             "connection": connection,
+            "locked":     bool(light and light.locked),
         })
     return result
 
