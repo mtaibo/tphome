@@ -170,8 +170,14 @@ def get_lights(session: Session = Depends(get_session)):
 
 @router.get("/devices/pending", response_model=list[str])
 def get_pending(session: Session = Depends(get_session)):
+    # Drop any left over from a switch that has been set up since (it said something under
+    # its old name before rebooting with the new one)
+    configured = {d.mac.replace(":", "").upper() for d in session.exec(select(Device)).all()}
     pending = session.exec(select(PendingDevice)).all()
-    return [pending_device.mac for pending_device in pending]
+    for stale in [p for p in pending if p.mac in configured]:
+        session.delete(stale)
+    session.commit()
+    return [p.mac for p in pending if p.mac not in configured]
 
 
 @router.get("/devices/{id}", response_model=Response)

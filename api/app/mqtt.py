@@ -283,9 +283,16 @@ def _is_unconfigured(device_id: str) -> bool:
     return len(device_id) == 4 and all(c in "0123456789ABCDEF" for c in device_id)
 
 
+def _same_mac(stored: str, short: str) -> bool:
+    # Devices keep "E95C" when set up and "e9:5c" once their info arrives
+    return stored.replace(":", "").upper() == short
+
+
 def _register_pending(mac: str):
     with Session(engine) as session:
         if session.get(PendingDevice, mac): return
+        # Just set up: it still talks under its old name for the 3 s before it reboots
+        if any(_same_mac(d.mac, mac) for d in session.exec(select(Device)).all()): return
         session.add(PendingDevice(mac=mac))
         session.commit()
     print(f"[MQTT] New switch {mac} waiting to be set up")
