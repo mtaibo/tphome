@@ -1,6 +1,6 @@
 from sqlmodel import Session, select
 from db.database import engine
-from db.models import Device, Blind, Light, Config, DeviceLog
+from db.models import Device, Blind, Light, Config, DeviceLog, PendingDevice
 from connections import manager
 
 import paho.mqtt.client as mqtt
@@ -170,6 +170,11 @@ def on_message(client, userdata, message):
 
     device_id = topic[1]
 
+    # A switch without an ID goes by the last 4 hex digits of its MAC: as soon as it says
+    # anything it shows up as pending, ready to be placed from the control panel
+    if topic[0] in ("tp", "def") and _is_unconfigured(device_id):
+        _register_pending(device_id)
+
     # Log incoming state and chip-log messages (skip echoed commands/admin)
     if topic[0] in ("tp", "def") and device_id != "a" and topic[2] in ("s", "l"):
         label, detail = _decode_incoming(topic, payload)
@@ -272,6 +277,19 @@ def on_message(client, userdata, message):
         except struct.error as e:
             print(f"Error decodificando payload de {device_id}: {e}")
 
+
+
+def _is_unconfigured(device_id: str) -> bool:
+    return len(device_id) == 4 and all(c in "0123456789ABCDEF" for c in device_id)
+
+
+def _register_pending(mac: str):
+    with Session(engine) as session:
+        if session.get(PendingDevice, mac): return
+        session.add(PendingDevice(mac=mac))
+        session.commit()
+    print(f"[MQTT] New switch {mac} waiting to be set up")
+    _push("device_pending", {"mac": mac})
 
 
 def _update_online(device_id: str, online: bool):
