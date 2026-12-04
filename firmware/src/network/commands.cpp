@@ -126,9 +126,12 @@ namespace Commands {
 
         DeviceID ID;
 
-        if (strlen(Settings::config.deviceID) >= 5) {
-            sscanf(Settings::config.deviceID, "%c%2hhu%2hhu", 
-                &ID.type, &ID.zone, &ID.device);
+        /* Read by hand: LibreTiny's C library has no %hhu, sscanf wrote ints over the struct */
+        const char* id = Settings::config.deviceID;
+        if (strlen(id) >= 5) {
+            ID.type   = id[0];
+            ID.zone   = (uint8_t) ((id[1] - '0') * 10 + (id[2] - '0'));
+            ID.device = (uint8_t) ((id[3] - '0') * 10 + (id[4] - '0'));
         } else {
             ID.type = 'A';
             ID.zone = MAC[4];
