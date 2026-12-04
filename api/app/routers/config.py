@@ -25,6 +25,15 @@ METADATA = {
             "width":  { "label": "Ancho" },
             "height": { "label": "Alto" },
         }
+    },
+    "lights": {
+        "prefs": {
+            "power_on": { "label": "Tras corte de luz", "type": "select" },
+        },
+        "map": {
+            "x": { "label": "X" },
+            "y": { "label": "Y" },
+        }
     }
 }
 

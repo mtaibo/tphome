@@ -10,6 +10,8 @@ class Device(SQLModel, table=True):
     # Hardware
     mac: str
     firmware_version: Optional[str] = None
+    channels: int = 1
+    name: str = ""
 
     # Connection
     online: bool = False
@@ -45,7 +47,7 @@ class Blind(SQLModel, table=True):
 
 
 class Light(SQLModel, table=True):
-    id: str = Field(foreign_key="device.id", primary_key=True)
+    id: str = Field(primary_key=True)
 
     # Prefs: what the light does when the switch powers up, 0 off, 1 on, 2 as it was
     power_on: int = 2
@@ -55,6 +57,19 @@ class Light(SQLModel, table=True):
 
     # Admin lock, same as the blinds'
     locked: bool = False
+
+
+class SwitchChannel(SQLModel, table=True):
+    """One physical button/channel (0..1) on a 1G/2G light switch (L* or S*)."""
+    switch_id: str = Field(foreign_key="device.id", primary_key=True)
+    channel: int = Field(primary_key=True)  # 0 or 1
+
+    name: str = ""                          # Friendly button label (stored in TPCloud only)
+    light_id: Optional[str] = None          # Target logical light e.g. "L0502"
+    role: int = 1                           # 0=OFF, 1=MASTER, 2=SATELLITE
+    relay_idx: int = 0                      # Local relay 0..1 or 255 (none)
+    power_on: int = 2                       # 0=off, 1=on, 2=last
+    locked: bool = False                    # Per-channel admin lock
 
 
 class FirmwareInfo(SQLModel, table=True):

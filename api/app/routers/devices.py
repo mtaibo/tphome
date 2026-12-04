@@ -2,10 +2,11 @@ from auth import require_admin
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from db.database import get_session
-from db.models import Device, Blind, Light, PendingDevice, Config
+from db.models import Device, Blind, Light, SwitchChannel, PendingDevice, Config
 from pydantic import BaseModel
-from typing import Union
+from typing import Optional, Union
 from routers.admin import reset_mem
+import lights as lights_mod
 import mqtt
 import struct
 
@@ -27,23 +28,46 @@ class BlindPrefs(BaseModel):
     inverted_relays: bool
 
 
+# LIGHT SWITCH MODELS
+
+
+class ChannelBindingPayload(BaseModel):
+    channel: int = 0
+    name: str = ""
+    light_id: Optional[str] = None
+    role: int = lights_mod.ROLE_MASTER
+    relay_idx: int = 0
+    power_on: int = 2
+    locked: bool = False
+
+
+class SwitchPatch(BaseModel):
+    name: Optional[str] = None
+    channels: Optional[int] = None
+
+
 # AUX MODELS
 
 
-class Response(BaseModel): # Returning model  return device info to frontend
+class Response(BaseModel): # Returning model return device info to frontend
     id: str
     hardware: dict
     connection: dict
     prefs: Union[BlindPrefs, dict]
     state: Union[BlindState, dict]
 
+
 class Update(BaseModel): # Receiving model to update device prefs
     prefs: Union[BlindPrefs, dict]
 
-class ConfigureDevice(BaseModel): # 
+
+class ConfigureDevice(BaseModel):
     id: str
     mac: str
-    prefs: Union[BlindPrefs, dict] = {}  # Lights have none, the panel leaves it out
+    prefs: Union[BlindPrefs, dict] = {}
+    name: str = ""
+    channels: int = 1
+    bindings: Optional[list[ChannelBindingPayload]] = None
 
 
 # AUX FUNCTIONS
@@ -71,24 +95,29 @@ def _build_response(device: Device, session: Session) -> Response:
             )
         else: raise HTTPException(status_code=404, detail=f"Device {device.id} not found on blinds database table")
 
-    elif device.id[0] == "L":
-        light = session.exec(select(Light).where(Light.id == device.id)).first()
-        if light:
-            state = {"on": light.on}
-            prefs = {"power_on": light.power_on}
+    elif lights_mod.is_light_switch(device.id):
+        channels = lights_mod.get_switch_channels(device.id, session)
+        light = session.get(Light, device.id) if device.id.startswith("L") else None
+        state = {"on": light.on} if light else {}
+        prefs = {
+            "power_on": channels[0].power_on if channels else (light.power_on if light else 2),
+            "channels": device.channels,
+            "bindings": [lights_mod.serialize_channel(c) for c in channels],
+        }
 
     return Response(
         id=device.id,
         hardware={
-            "mac" : device.mac,
-            "firmware_version" : device.firmware_version
+            "mac": device.mac,
+            "firmware_version": device.firmware_version,
+            "channels": device.channels,
         },
         connection={
-            "online" : device.online,
-            "last_seen" : str(device.last_seen)
+            "online": device.online,
+            "last_seen": str(device.last_seen),
         },
         prefs=prefs,
-        state=state
+        state=state,
     )
 
 
@@ -97,6 +126,14 @@ def _encode_device_id(id: str) -> bytes:
     zone = int(id[1:3])
     device = int(id[3:5])
     return bytes([ord(type), zone, device])
+
+
+def _switch_display_name(device: Device, config_lights: dict) -> str:
+    if device.name:
+        return device.name
+    if device.id in config_lights:
+        return config_lights[device.id].get("name", device.id)
+    return device.id
 
 
 # DB DEVICES ROUTES
@@ -145,27 +182,189 @@ def get_blinds(session: Session = Depends(get_session)):
 def get_lights(session: Session = Depends(get_session)):
     config = session.get(Config, 1)
     config_lights = config.devices.get("lights", {}) if config and config.devices else {}
+    all_channels = session.exec(select(SwitchChannel)).all()
+    all_devices  = {d.id: d for d in session.exec(select(Device)).all()}
 
     result = []
-    for device_id, cfg in config_lights.items():
-        device = session.exec(select(Device).where(Device.id == device_id)).first()
-        light  = session.exec(select(Light).where(Light.id == device_id)).first()
+    for light_id, cfg in config_lights.items():
+        light = session.get(Light, light_id)
+        bound = [c for c in all_channels if c.light_id == light_id]
+        master_ch = next((c for c in bound if c.role == lights_mod.ROLE_MASTER), None)
+        master_dev = all_devices.get(master_ch.switch_id) if master_ch else all_devices.get(light_id)
 
         state      = None
         connection = None
-        if device and light:
-            state      = {"on": light.on}
-            connection = {"online": device.online, "last_seen": str(device.last_seen)}
+        if master_dev:
+            if not light:
+                light = Light(id=light_id, on=False, power_on=master_ch.power_on if master_ch else 2)
+            state      = {"on": bool(light.on)}
+            connection = {"online": master_dev.online, "last_seen": str(master_dev.last_seen)}
+
+        satellites = [
+            {
+                "switch_id":   c.switch_id,
+                "switch_name": _switch_display_name(all_devices[c.switch_id], config_lights) if c.switch_id in all_devices else c.switch_id,
+                "channel":     c.channel,
+                "name":        c.name,
+                "online":      all_devices[c.switch_id].online if c.switch_id in all_devices else False,
+            }
+            for c in bound
+            if c.role == lights_mod.ROLE_SATELLITE
+        ]
+
+        master_info = None
+        if master_dev:
+            master_info = {
+                "switch_id":   master_dev.id,
+                "switch_name": _switch_display_name(master_dev, config_lights),
+                "channel":     master_ch.channel if master_ch else 0,
+            }
+
+        is_locked = bool((light and light.locked) or (master_ch and master_ch.locked))
+        power_on  = master_ch.power_on if master_ch else (light.power_on if light else 2)
 
         result.append({
-            "id":         device_id,
-            "name":       cfg.get("name", device_id),
+            "id":         light_id,
+            "name":       cfg.get("name", light_id),
             "map":        cfg.get("map", {}),
+            "prefs":      {"power_on": power_on},
             "state":      state,
             "connection": connection,
-            "locked":     bool(light and light.locked),
+            "locked":     is_locked,
+            "master":     master_info,
+            "satellites": satellites,
         })
     return result
+
+
+@router.get("/devices/switches")
+def get_switches(session: Session = Depends(get_session)):
+    """Every physical 1G/2G light switch (both legacy L* and S* IDs) with its channel bindings."""
+    config = session.get(Config, 1)
+    config_lights = config.devices.get("lights", {}) if config and config.devices else {}
+    devices = [d for d in session.exec(select(Device)).all() if lights_mod.is_light_switch(d.id)]
+    result = []
+    for dev in devices:
+        channels = lights_mod.ensure_switch_channels(dev, session)
+        light_row = session.get(Light, dev.id) if dev.id.startswith("L") else None
+        locked = bool(light_row and light_row.locked) or (bool(channels) and all(c.locked for c in channels))
+        result.append({
+            "id":       dev.id,
+            "name":     _switch_display_name(dev, config_lights),
+            "channels": dev.channels,
+            "hardware": {
+                "mac":              dev.mac,
+                "firmware_version": dev.firmware_version,
+            },
+            "connection": {
+                "online":    dev.online,
+                "last_seen": str(dev.last_seen),
+            },
+            "locked":   locked,
+            "bindings": [lights_mod.serialize_channel(c) for c in channels[:dev.channels]],
+        })
+    return result
+
+
+@router.patch("/devices/switches/{switch_id}", dependencies=[Depends(require_admin)])
+def patch_switch(switch_id: str, data: SwitchPatch, session: Session = Depends(get_session)):
+    dev = _get_device(switch_id, session)
+    if not lights_mod.is_light_switch(dev.id):
+        raise HTTPException(status_code=422, detail="Not a light switch")
+    if data.name is not None:
+        dev.name = data.name.strip()
+    if data.channels is not None:
+        if data.channels not in (1, 2):
+            raise HTTPException(status_code=422, detail="Channels must be 1 or 2")
+        dev.channels = data.channels
+    session.add(dev)
+    session.commit()
+    channels = lights_mod.ensure_switch_channels(dev, session)
+    return {
+        "id": dev.id,
+        "name": dev.name,
+        "channels": dev.channels,
+        "bindings": [lights_mod.serialize_channel(c) for c in channels[:dev.channels]],
+    }
+
+
+@router.put("/devices/switches/{switch_id}/channels/{channel}", dependencies=[Depends(require_admin)])
+def put_switch_channel(
+    switch_id: str,
+    channel: int,
+    data: ChannelBindingPayload,
+    session: Session = Depends(get_session),
+):
+    dev = _get_device(switch_id, session)
+    if not lights_mod.is_light_switch(dev.id):
+        raise HTTPException(status_code=422, detail="Not a light switch")
+    if not (0 <= channel < lights_mod.MAX_CHANNELS):
+        raise HTTPException(status_code=422, detail="Channel must be 0 or 1")
+    if data.role not in (lights_mod.ROLE_OFF, lights_mod.ROLE_MASTER, lights_mod.ROLE_SATELLITE):
+        raise HTTPException(status_code=422, detail="Invalid role (0=OFF, 1=MASTER, 2=SATELLITE)")
+    if data.power_on not in (0, 1, 2):
+        raise HTTPException(status_code=422, detail="power_on must be 0, 1 or 2")
+    if data.relay_idx not in (0, 1, lights_mod.NO_PIN):
+        raise HTTPException(status_code=422, detail="relay_idx must be 0, 1 or 255")
+
+    # Satellites never drive a local relay
+    relay_idx = lights_mod.NO_PIN if data.role != lights_mod.ROLE_MASTER else data.relay_idx
+
+    # Ensure only one MASTER owns a given logical light_id
+    demoted_channels: list[SwitchChannel] = []
+    if data.role == lights_mod.ROLE_MASTER and data.light_id:
+        others = session.exec(
+            select(SwitchChannel).where(
+                SwitchChannel.light_id == data.light_id,
+                SwitchChannel.role == lights_mod.ROLE_MASTER,
+            )
+        ).all()
+        for other in others:
+            if other.switch_id == switch_id and other.channel == channel:
+                continue
+            other.role = lights_mod.ROLE_SATELLITE
+            other.relay_idx = lights_mod.NO_PIN
+            session.add(other)
+            demoted_channels.append(other)
+
+    row = session.get(SwitchChannel, (switch_id, channel))
+    if not row:
+        row = SwitchChannel(switch_id=switch_id, channel=channel)
+
+    row.name      = data.name.strip()
+    row.light_id  = data.light_id or None
+    row.role      = data.role
+    row.relay_idx = relay_idx
+    row.power_on  = data.power_on
+    row.locked    = data.locked
+    session.add(row)
+
+    if row.role == lights_mod.ROLE_MASTER and row.light_id:
+        light = lights_mod.ensure_light_row(row.light_id, session, power_on=row.power_on)
+        if light:
+            light.power_on = row.power_on
+            light.locked   = row.locked
+            session.add(light)
+
+    if channel + 1 > dev.channels:
+        dev.channels = channel + 1
+        session.add(dev)
+
+    session.commit()
+    session.refresh(row)
+
+    # Push binary binding to the physical switch (and any demoted former Master)
+    mqtt.publish(
+        f"tp/{switch_id}/a",
+        bytes([lights_mod.CMD_SET_CHANNEL, channel]) + lights_mod.pack_channel_binding(row),
+    )
+    for other in demoted_channels:
+        mqtt.publish(
+            f"tp/{other.switch_id}/a",
+            bytes([lights_mod.CMD_SET_CHANNEL, other.channel]) + lights_mod.pack_channel_binding(other),
+        )
+
+    return {"switch_id": switch_id, "binding": lights_mod.serialize_channel(row)}
 
 
 @router.get("/devices/pending", response_model=list[str])
@@ -204,10 +403,13 @@ def delete_device(id: str, session: Session = Depends(get_session)):
         blind = session.exec(select(Blind).where(Blind.id == id)).first()
         if blind:
             session.delete(blind)
-    elif id[0] == "L":
-        light = session.exec(select(Light).where(Light.id == id)).first()
-        if light:
-            session.delete(light)
+    elif lights_mod.is_light_switch(id):
+        for ch in lights_mod.get_switch_channels(id, session):
+            session.delete(ch)
+        if id[0] == "L":
+            light = session.exec(select(Light).where(Light.id == id)).first()
+            if light:
+                session.delete(light)
     session.delete(device)
     session.commit()
     return {"deleted": id}
@@ -223,21 +425,61 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
     if not pending:
         raise HTTPException(status_code=404, detail="Pending device not found")
 
+    if data.channels not in (1, 2):
+        raise HTTPException(status_code=422, detail="Channels must be 1 or 2")
+
     # Create Device
-    device = Device(id=data.id, mac=data.mac)
+    device = Device(
+        id=data.id,
+        mac=data.mac,
+        name=data.name.strip(),
+        channels=data.channels if lights_mod.is_light_switch(data.id) else 1,
+    )
     session.add(device)
+
+    created_channels: list[SwitchChannel] = []
 
     if data.id[0] == "B":
         prefs_dict = data.prefs.model_dump() if isinstance(data.prefs, BlindPrefs) else data.prefs
         blind = Blind(id=data.id, **prefs_dict)
         session.add(blind)
 
-    elif data.id[0] == "L":
-        session.add(Light(id=data.id))
+    elif lights_mod.is_light_switch(data.id):
+        if data.bindings:
+            for b in data.bindings:
+                relay_idx = lights_mod.NO_PIN if b.role != lights_mod.ROLE_MASTER else b.relay_idx
+                ch = SwitchChannel(
+                    switch_id=data.id,
+                    channel=b.channel,
+                    name=b.name.strip(),
+                    light_id=b.light_id or None,
+                    role=b.role,
+                    relay_idx=relay_idx,
+                    power_on=b.power_on,
+                    locked=b.locked,
+                )
+                session.add(ch)
+                created_channels.append(ch)
+                if ch.role == lights_mod.ROLE_MASTER and ch.light_id:
+                    lights_mod.ensure_light_row(ch.light_id, session, power_on=ch.power_on)
+        elif data.id.startswith("L"):
+            lights_mod.ensure_light_row(data.id, session)
+            ch = SwitchChannel(
+                switch_id=data.id,
+                channel=0,
+                name="",
+                light_id=data.id,
+                role=lights_mod.ROLE_MASTER,
+                relay_idx=0,
+                power_on=2,
+                locked=False,
+            )
+            session.add(ch)
+            created_channels.append(ch)
 
     # Remove device from pending table
     session.delete(pending)
-    
+
     # Save changes on db or throw an error before sending new config to the device
     try:
         session.commit()
@@ -257,7 +499,10 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
             prefs['inverted_relays']
         )
         mqtt.publish(f"def/{data.mac}/a", device_id_bytes + prefs_payload)
+    elif data.bindings and created_channels:
+        # v2.0.0 light firmware accepts DeviceID (3 B) + Settings::Prefs (12 B) on provisioning
+        mqtt.publish(f"def/{data.mac}/a", device_id_bytes + lights_mod.pack_prefs(created_channels))
     else:
         mqtt.publish(f"def/{data.mac}/a", device_id_bytes)
 
-    return {"configured": { "id": data.id, "mac": data.mac}}
+    return {"configured": {"id": data.id, "mac": data.mac}}

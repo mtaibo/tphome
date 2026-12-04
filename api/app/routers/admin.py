@@ -1,10 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
 from db.database import get_session
-from db.models import Device, Blind
+from db.models import Device, Blind, Light, SwitchChannel
 from pydantic import BaseModel
+from typing import Optional, Union
 from auth import require_admin
-from lock import CMD_SET_LOCK, MIN_FIRMWARE, supports_lock, is_locked, ensure_unlocked, lockable
+from lock import CMD_SET_LOCK, MIN_FIRMWARE, supports_lock, is_locked, ensure_unlocked
+import lights as lights_mod
 import struct
 import mqtt
 import update
@@ -12,18 +14,36 @@ import update
 router = APIRouter(tags=["Admin"])
 
 # Admin Commands
-CMD_OTA       = 0xA0
-CMD_REBOOT    = 0xA1
-CMD_RESET_MEM = 0xA2
-CMD_GET_INFO  = 0xA3
-CMD_SET_POS   = 0xA4
-CMD_SET_PREFS = 0xA5
+CMD_OTA         = 0xA0
+CMD_REBOOT      = 0xA1
+CMD_RESET_MEM   = 0xA2
+CMD_GET_INFO    = 0xA3
+CMD_SET_POS     = 0xA4
+CMD_SET_PREFS   = 0xA5
+CMD_SET_CHANNEL = lights_mod.CMD_SET_CHANNEL
+CMD_SET_PINS    = lights_mod.CMD_SET_PINS
 
-class PrefsPayload(BaseModel):
+
+class BlindPrefsPayload(BaseModel):
     up_time:         int
     down_time:       int
-    down_pos:   int
+    down_pos:        int
     inverted_relays: bool
+
+
+class LightPrefsPayload(BaseModel):
+    power_on: int
+
+
+class PinsPayload(BaseModel):
+    preset:     Optional[int] = None
+    channels:   Optional[int] = None
+    led_net:    int = 7
+    backlight:  int = 9
+    zero_cross: int = 23
+    btn:        list[int] = [8, 255]
+    led:        list[int] = [20, 255]
+    relay:      list[int] = [24, 255]
 
 
 def _get_device(id: str, session: Session) -> Device:
@@ -44,7 +64,53 @@ async def start_update():
 
 
 @router.post("/admin/{id}/prefs", dependencies=[Depends(require_admin)])
-def set_prefs(id: str, prefs: PrefsPayload, session: Session = Depends(get_session)):
+def set_prefs(
+    id: str,
+    prefs: Union[BlindPrefsPayload, LightPrefsPayload],
+    session: Session = Depends(get_session),
+):
+    if isinstance(prefs, LightPrefsPayload):
+        if prefs.power_on not in (0, 1, 2):
+            raise HTTPException(status_code=422, detail="power_on must be 0, 1 or 2")
+        # Resolve logical light Lzzdd to its Master switch + channel
+        master = lights_mod.find_master_channel(id, session) if id.startswith("L") else None
+        if master:
+            dev, ch = master
+            ch.power_on = prefs.power_on
+            session.add(ch)
+            light = session.get(Light, id)
+            if light:
+                light.power_on = prefs.power_on
+                session.add(light)
+            session.commit()
+            if dev.channels > 1 or ch.channel > 0:
+                payload = bytes([ch.channel]) + lights_mod.pack_channel_binding(ch)
+                _cmd(dev.id, CMD_SET_CHANNEL, payload)
+            else:
+                payload = bytes([prefs.power_on])
+                _cmd(dev.id, CMD_SET_PREFS, payload)
+            return {
+                "status": "admin_cmd_sent",
+                "device": dev.id,
+                "bytes_sent": len(payload),
+                "hex_payload": payload.hex().upper(),
+            }
+
+        dev = _get_device(id, session)
+        light = session.get(Light, id)
+        if light:
+            light.power_on = prefs.power_on
+            session.add(light)
+            session.commit()
+        payload = bytes([prefs.power_on])
+        _cmd(dev.id, CMD_SET_PREFS, payload)
+        return {
+            "status": "admin_cmd_sent",
+            "device": dev.id,
+            "bytes_sent": len(payload),
+            "hex_payload": payload.hex().upper(),
+        }
+
     _get_device(id, session)
     try:
         payload = struct.pack('<HHH?',
@@ -60,13 +126,49 @@ def set_prefs(id: str, prefs: PrefsPayload, session: Session = Depends(get_sessi
         raise HTTPException(status_code=500, detail=f"Packaging error: {str(e)}")
 
 
+@router.post("/admin/{id}/pins", dependencies=[Depends(require_admin)])
+def set_pins(id: str, data: PinsPayload, session: Session = Depends(get_session)):
+    dev = _get_device(id, session)
+    if not lights_mod.is_light_switch(dev.id):
+        raise HTTPException(status_code=422, detail="Only light switches support SET_PINS")
+
+    if data.preset is not None:
+        if data.preset != lights_mod.PRESET_BSEED_1G:
+            raise HTTPException(status_code=422, detail="Unknown board preset")
+        dev.channels = 1
+        session.add(dev)
+        session.commit()
+        lights_mod.ensure_switch_channels(dev, session)
+        _cmd(dev.id, CMD_SET_PINS, bytes([data.preset]))
+        return {"sent": "SET_PINS", "device": dev.id, "preset": data.preset}
+
+    if data.channels not in (1, 2):
+        raise HTTPException(status_code=422, detail="channels must be 1 or 2")
+
+    payload = lights_mod.pack_board_pins(
+        channels=data.channels,
+        led_net=data.led_net,
+        backlight=data.backlight,
+        zero_cross=data.zero_cross,
+        btn=data.btn,
+        led=data.led,
+        relay=data.relay,
+    )
+    dev.channels = data.channels
+    session.add(dev)
+    session.commit()
+    lights_mod.ensure_switch_channels(dev, session)
+    _cmd(dev.id, CMD_SET_PINS, payload)
+    return {"sent": "SET_PINS", "device": dev.id, "channels": data.channels}
+
+
 @router.post("/admin/{id}/ota", dependencies=[Depends(require_admin)])
 def ota(id: str, version: str, session: Session = Depends(get_session)):
     _get_device(id, session)
-    
+
     # Validate format of the version code
     parts = version.split(".")
-    if len(parts) != 3: raise HTTPException(status_code=422, detail=f"Invalid version format: major.minor.patch (1.2.12)")
+    if len(parts) != 3: raise HTTPException(status_code=422, detail="Invalid version format: major.minor.patch (1.2.12)")
     major, minor, patch = [int(p) for p in parts]
 
     # Validate each part of the version code
@@ -77,10 +179,9 @@ def ota(id: str, version: str, session: Session = Depends(get_session)):
     if id[0] == "B" and (major, minor, patch) < MIN_FIRMWARE and is_locked(id, session):
         raise HTTPException(status_code=423, detail="Device locked by an admin, older firmware can't keep the lock")
 
-    # Pack every part of the version code as three unsigned int bytes
     payload = struct.pack("BBB", major, minor, patch)
     _cmd(id, CMD_OTA, payload)
-    
+
     return {"sent": "OTA", "device": id, "version": f"{major}.{minor}.{patch}"}
 
 
@@ -115,29 +216,85 @@ def set_position(id: str, value: int, session: Session = Depends(get_session)):
     return {"sent": "SET_POS", "value": value, "device": id}
 
 
-def _set_lock(id: str, locked: bool, session: Session):
-    device = _get_device(id, session)
-    row = lockable(id, session)
-    if not row:
-        raise HTTPException(status_code=422, detail="Only blinds and lights can be locked")
-    if not supports_lock(id, device.firmware_version):
-        raise HTTPException(status_code=409, detail=f"Firmware {device.firmware_version} doesn't support the lock, update it to 2.3.0 or later and refresh its info")
+def _set_lock(id: str, locked: bool, channel: Optional[int], session: Session):
+    # Blind lock
+    if id.startswith("B"):
+        device = _get_device(id, session)
+        row = session.get(Blind, id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Blind not found")
+        if not supports_lock(id, device.firmware_version):
+            raise HTTPException(status_code=409, detail=f"Firmware {device.firmware_version} doesn't support the lock, update it to 2.3.0 or later and refresh its info")
+        row.locked = locked
+        session.add(row)
+        session.commit()
+        _cmd(id, CMD_SET_LOCK, bytes([1 if locked else 0]))
+        mqtt.push_lock(id, locked, confirmed=False)
+        return {"sent": "LOCK" if locked else "UNLOCK", "device": id, "online": device.online}
 
-    row.locked = locked
-    session.add(row)
-    session.commit()
+    # Physical light switch lock (global or per-channel)
+    if id.startswith("S"):
+        device = _get_device(id, session)
+        channels = lights_mod.ensure_switch_channels(device, session)
+        targets = [c for c in channels if channel is None or c.channel == channel]
+        if not targets:
+            raise HTTPException(status_code=422, detail="Invalid channel index")
+        affected_lights = []
+        for ch in targets:
+            ch.locked = locked
+            session.add(ch)
+            if ch.role == lights_mod.ROLE_MASTER and ch.light_id:
+                light = lights_mod.ensure_light_row(ch.light_id, session)
+                if light:
+                    light.locked = locked
+                    session.add(light)
+                    affected_lights.append(ch.light_id)
+        session.commit()
+        if channel is not None:
+            _cmd(id, CMD_SET_LOCK, bytes([1 if locked else 0, channel]))
+        else:
+            _cmd(id, CMD_SET_LOCK, bytes([1 if locked else 0]))
+        mqtt.push_lock(id, locked, confirmed=False)
+        for lid in affected_lights:
+            mqtt.push_lock(lid, locked, confirmed=False)
+        return {"sent": "LOCK" if locked else "UNLOCK", "device": id, "online": device.online}
 
-    # The switch answers with its info, which confirms the lock (see mqtt._update_device_info)
-    _cmd(id, CMD_SET_LOCK, bytes([1 if locked else 0]))
-    mqtt.push_lock(id, locked, confirmed=False)
-    return {"sent": "LOCK" if locked else "UNLOCK", "device": id, "online": device.online}
+    # Logical light lock (Lzzdd) -> routes to its Master switch/channel
+    if id.startswith("L"):
+        master = lights_mod.find_master_channel(id, session)
+        if master:
+            dev, ch = master
+            ch.locked = locked
+            session.add(ch)
+            light = lights_mod.ensure_light_row(id, session)
+            if light:
+                light.locked = locked
+                session.add(light)
+            session.commit()
+            if dev.channels > 1 or ch.channel > 0:
+                _cmd(dev.id, CMD_SET_LOCK, bytes([1 if locked else 0, ch.channel]))
+            else:
+                _cmd(dev.id, CMD_SET_LOCK, bytes([1 if locked else 0]))
+            mqtt.push_lock(id, locked, confirmed=False)
+            return {"sent": "LOCK" if locked else "UNLOCK", "device": id, "switch": dev.id, "online": dev.online}
+
+        device = _get_device(id, session)
+        light = lights_mod.ensure_light_row(id, session)
+        light.locked = locked
+        session.add(light)
+        session.commit()
+        _cmd(id, CMD_SET_LOCK, bytes([1 if locked else 0]))
+        mqtt.push_lock(id, locked, confirmed=False)
+        return {"sent": "LOCK" if locked else "UNLOCK", "device": id, "online": device.online}
+
+    raise HTTPException(status_code=422, detail="Only blinds and lights can be locked")
 
 
 @router.post("/admin/{id}/lock")
-def lock(id: str, session: Session = Depends(get_session), admin: dict = Depends(require_admin)):
-    return _set_lock(id, True, session)
+def lock(id: str, channel: Optional[int] = Query(default=None), session: Session = Depends(get_session), admin: dict = Depends(require_admin)):
+    return _set_lock(id, True, channel, session)
 
 
 @router.post("/admin/{id}/unlock")
-def unlock(id: str, session: Session = Depends(get_session), admin: dict = Depends(require_admin)):
-    return _set_lock(id, False, session)
+def unlock(id: str, channel: Optional[int] = Query(default=None), session: Session = Depends(get_session), admin: dict = Depends(require_admin)):
+    return _set_lock(id, False, channel, session)
