@@ -70,4 +70,7 @@ firmware/.vscode/
 firmware/include/settings/credentials.h
 firmware/config.json
 
+# Factory firmware dumps: they carry the vendor's per-device keys, never commit them
+firmware/backups/
+
 
