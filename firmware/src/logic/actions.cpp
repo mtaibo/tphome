@@ -74,20 +74,22 @@ namespace Actions {
             /* Locked by an admin, touches are dropped (connection mode included) */
             if (Mode::is(Mode::Value::LOCKED)) return;
 
-            auto action = Buttons::getAction(Pins::BTN_TOUCH);
-            if (!action) return;
+            for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
+                auto action = Buttons::getChannelAction(ch);
+                if (!action) continue;
 
-            /* One button: short starts the config AP, medium reboots, long goes back */
-            if (Mode::is(Mode::Value::CONNECTION)) {
-                if (action == Buttons::SHORT) AP::start();
-                else if (action == Buttons::MEDIUM) Settings::reboot();
-                else if (action == Buttons::LONG) Mode::set(Mode::Value::NORMAL);
-            }
+                /* Connection mode: button 0 short starts AP, medium reboots, any long exits */
+                if (Mode::is(Mode::Value::CONNECTION)) {
+                    if (action == Buttons::LONG) Mode::set(Mode::Value::NORMAL);
+                    else if (ch == 0 && action == Buttons::SHORT) AP::start();
+                    else if (ch == 0 && action == Buttons::MEDIUM) Settings::reboot();
+                }
 
-            /* A touch switches the light, holding it 5 s enters connection mode */
-            else {
-                if (action == Buttons::LONG) Mode::set(Mode::Value::CONNECTION);
-                else Lights::toggle();
+                /* Normal mode: touch toggles channel (MASTER or SATELLITE), 5 s enters connection mode */
+                else {
+                    if (action == Buttons::LONG) Mode::set(Mode::Value::CONNECTION);
+                    else Lights::press(ch);
+                }
             }
 
         #endif

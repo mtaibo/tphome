@@ -1,13 +1,22 @@
 #ifndef LIGHTS_H
 #define LIGHTS_H
 
+#include <stdint.h>
+#include "peer.h"
+
 namespace Lights {
 
-    void setup();          // Apply the power-on preference, call it after the hardware
-    void set(bool on);     // Every change goes through here, buttons and MQTT alike
-    void toggle();
-    bool isOn();
-    void showState();      // Put the state led back after another mode used it
+    void setup();                                  // Apply power-on preferences for every channel
+    void set(uint8_t ch, bool on);                 // Control a channel (MQTT, button or peer)
+    void toggle(uint8_t ch);
+    void press(uint8_t ch);                        // Physical touch on channel ch (MASTER or SATELLITE)
+    bool isOn(uint8_t ch = 0);
+    bool isLocked(uint8_t ch);                     // True if device-locked or channel-locked
+    void setChannelLock(uint8_t ch, bool lock);    // Per-channel admin lock (persisted in Prefs)
+    void showState();                              // Put every channel state LED back in NORMAL mode
+    void syncSatellites();                         // Ask Masters for current state on peer connect
+    void onPeerCommand(uint16_t lightId, Peer::FrameType cmd);
+    void onPeerState(uint16_t lightId, bool on, bool locked);
     void update();
 }
 

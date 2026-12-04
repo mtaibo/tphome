@@ -10,6 +10,9 @@
 #include "ap.h"
 #include "settings.h"
 #include "leds.h"
+#if defined(DEVICE_TYPE_LIGHT)
+    #include "peer.h"
+#endif
 
 namespace AP {
 
@@ -51,8 +54,11 @@ namespace AP {
             Leds::set(Pins::LED_MID, Leds::OFF);
             Leds::set(Pins::LED_BTM, Leds::OFF);
         #elif defined(DEVICE_TYPE_LIGHT)
-            Leds::set(Pins::LED_STATE, Leds::OFF);
-            Leds::set(Pins::LED_NET, Leds::ON);
+            Peer::pauseForOta(); // Stop BLE/UDP before switching radio to SoftAP
+            for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
+                Leds::set(Settings::board.led[ch], Leds::OFF);
+            }
+            Leds::set(Settings::board.ledNet, Leds::ON);
         #endif
 
         WiFi.mode(WIFI_AP);
@@ -68,7 +74,8 @@ namespace AP {
         uint32_t openedAt = millis();
         while (millis() - openedAt < CONFIG_WINDOW) {
             server.handleClient();
-            delay(5);
+            Hardware::feedWatchdog();
+            delay(10);
         }
 
         Settings::reboot();

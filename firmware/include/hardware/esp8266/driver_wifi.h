@@ -9,6 +9,10 @@ namespace Hardware::Wifi {
     void begin(const char* ssid, const char* pass);
     void disconnect();
 
+    /* Apply / tune modem power save once IP is up */
+    void onConnected();
+    void updatePowerSave();
+
     /* Turn the radio fully off, used while waiting between reconnect attempts */
     void sleep();
     void wake(const char* hostname);

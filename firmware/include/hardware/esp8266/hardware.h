@@ -39,6 +39,9 @@ namespace Hardware { // Hardware for ESP8266
      * 3 sw watchdog, 4 software restart, 5 deep sleep wake, 6 reset pin */
     uint8_t resetReason();
     void restart();
+    void feedWatchdog();
+    void pauseWatchdog();
+    void resumeWatchdog();
 
     // --- GLOBAL SETUP ---
     void setup();

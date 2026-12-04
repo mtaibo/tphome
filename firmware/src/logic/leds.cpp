@@ -22,6 +22,8 @@ namespace Leds {
     /* Function that provides the indicated led the indicated state */
     void set(uint8_t pin, Mode mode, Speed speed, uint16_t blinks, uint16_t duration) {
 
+        if (pin == Pins::NO_PIN) return;
+
         LedState* slot = nullptr; // Pointer to the slot to be modified
 
         /* Looking for the pin slot, or an empty slot if pin not found */
@@ -62,6 +64,7 @@ namespace Leds {
             /* Duration control */
             if (state.offTime > 0 && (int16_t)(now - state.offTime) >= 0) {
                 Hardware::setState(state.pin, false);
+                state.offTime = 0; // Prevent re-triggering on 655 s uint16 wrap
                 state.mode = OFF; continue;
             } 
 

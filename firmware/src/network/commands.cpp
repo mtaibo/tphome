@@ -28,7 +28,8 @@ namespace Commands {
     #elif defined(DEVICE_TYPE_LIGHT)
 
         /* Same bytes as the blinds, so 0x00-0x64 (0 off, anything else on), ping
-         * and state work the same from the API */
+         * and state work the same from the API. A 2-byte payload [cmd, ch] targets
+         * channel ch (0..1) on multi-gang switches; 1-byte defaults to channel 0 */
         enum class Cmd : uint8_t {
             ON     = 0xC0,
             OFF    = 0xC1,
@@ -54,12 +55,14 @@ namespace Commands {
     #elif defined(DEVICE_TYPE_LIGHT)
 
         enum class AdminCmd : uint8_t {
-            OTA       = 0xA0, // 3 bytes payload with firmware version
-            REBOOT    = 0xA1, // No payload
-            RESET_MEM = 0xA2, // No payload
-            GET_INFO  = 0xA3, // No payload
-            SET_PREFS = 0xA5, // sizeof(Settings::Prefs) bytes
-            SET_LOCK  = 0xA6, // 1 byte: 1 locks, 0 unlocks
+            OTA         = 0xA0, // 3 bytes payload with firmware version
+            REBOOT      = 0xA1, // No payload
+            RESET_MEM   = 0xA2, // No payload
+            GET_INFO    = 0xA3, // No payload
+            SET_PREFS   = 0xA5, // 1 byte (legacy ch0 powerOn) or sizeof(Settings::Prefs) (12 B)
+            SET_LOCK    = 0xA6, // 1 byte (device lock) or 2 bytes [lock, ch] (per-channel lock)
+            SET_CHANNEL = 0xA7, // 7 bytes: [ch, ChannelBinding(6)]
+            SET_PINS    = 0xA8, // 10 bytes (BoardPins) or 1 byte preset (0 = Bseed 1G)
         };
 
     #endif
@@ -95,32 +98,63 @@ namespace Commands {
                             sizeof(payload));
     }
 
-    /* Report the device state: 2 bytes for every kind of switch, so they never
-     * clash with the 1-byte ping answer. Blinds: position and motor state.
-     * Lights: 100 or 0 (on or off, a dimmer could send its level) and 0 */
+    /* Report the device state:
+     * - Blinds & 1G lights: 2 bytes (compatible with TPCloud 0.7.11)
+     * - 2G lights: 4 bytes [ch0_on, ch1_on, lockMask, channels] */
     void publishState() {
 
-        /* Defining the State struct that is sent to mqtt client */
-        struct __attribute__((packed)) State {
-            uint8_t position;
-            uint8_t state;
-        } payload {
-            #if defined(DEVICE_TYPE_BLIND)
+        #if defined(DEVICE_TYPE_BLIND)
+
+            struct __attribute__((packed)) State {
+                uint8_t position;
+                uint8_t state;
+            } payload {
                 (uint8_t) (Settings::state.currentPosition / 100),
                 (uint8_t) Blinds::state()
-            #elif defined(DEVICE_TYPE_LIGHT)
-                (uint8_t) (Lights::isOn() ? 100 : 0),
-                0
-            #endif
-        };
+            };
 
-        Mqtt::publish(Mqtt::topics.state,
-                            reinterpret_cast<const uint8_t*>(&payload),
-                            sizeof(State));
+            Mqtt::publish(Mqtt::topics.state,
+                          reinterpret_cast<const uint8_t*>(&payload),
+                          sizeof(State));
+
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            if (Settings::board.channels <= 1) {
+                struct __attribute__((packed)) State1G {
+                    uint8_t level;
+                    uint8_t reserved;
+                } payload {
+                    (uint8_t)(Lights::isOn(0) ? 100 : 0),
+                    0
+                };
+                Mqtt::publish(Mqtt::topics.state,
+                              reinterpret_cast<const uint8_t*>(&payload),
+                              sizeof(State1G));
+            } else {
+                const uint8_t lockMask =
+                    (Lights::isLocked(0) ? 0x01 : 0x00) |
+                    (Lights::isLocked(1) ? 0x02 : 0x00);
+                struct __attribute__((packed)) State2G {
+                    uint8_t level0;
+                    uint8_t level1;
+                    uint8_t lockMask;
+                    uint8_t channels;
+                } payload {
+                    (uint8_t)(Lights::isOn(0) ? 100 : 0),
+                    (uint8_t)(Lights::isOn(1) ? 100 : 0),
+                    lockMask,
+                    Settings::board.channels
+                };
+                Mqtt::publish(Mqtt::topics.state,
+                              reinterpret_cast<const uint8_t*>(&payload),
+                              sizeof(State2G));
+            }
+
+        #endif
     }
 
     static void publishInfo() {
-                
+
         uint8_t MAC[6];
         Hardware::Wifi::macAddress(MAC);
 
@@ -137,27 +171,48 @@ namespace Commands {
             ID.zone = MAC[4];
             ID.device = MAC[5];
         }
-    
-        /* Info struct to provide current info stored on device*/
-        struct __attribute__((packed)) Info {
-            DeviceID id;                // 3 bytes
-            uint8_t version[3];         // 3 byte
-            uint8_t mac[2];             // 2 bytes
-            Settings::Prefs prefs;      // 7 bytes on blinds, 1 on lights
-            uint8_t locked;             // 1 byte, appended so older APIs still read the first 15
-        } info;
 
-        info.id = ID;
+        #if defined(DEVICE_TYPE_BLIND)
 
-        info.version[0] = Settings::config.version[0];
-        info.version[1] = Settings::config.version[1];
-        info.version[2] = Settings::config.version[2];
+            struct __attribute__((packed)) Info {
+                DeviceID id;                // 3 bytes
+                uint8_t version[3];         // 3 bytes
+                uint8_t mac[2];             // 2 bytes
+                Settings::Prefs prefs;      // 7 bytes
+                uint8_t locked;             // 1 byte
+            } info;
 
-        info.mac[0] = MAC[4];
-        info.mac[1] = MAC[5];
+            info.id = ID;
+            memcpy(info.version, Settings::config.version, 3);
+            info.mac[0] = MAC[4];
+            info.mac[1] = MAC[5];
+            info.prefs  = Settings::prefs;
+            info.locked = Settings::locked ? 1 : 0;
 
-        info.prefs = Settings::prefs;
-        info.locked = Settings::locked ? 1 : 0;
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            /* First 10 bytes keep exact v1.0.x layout (id[3], ver[3], mac[2], powerOn0, locked)
+             * so older APIs still read them; v2 API reads the extended board/channel block */
+            struct __attribute__((packed)) Info {
+                DeviceID id;                // 3 bytes (0..2)
+                uint8_t version[3];         // 3 bytes (3..5)
+                uint8_t mac[2];             // 2 bytes (6..7)
+                uint8_t powerOn0;           // 1 byte  (8)
+                uint8_t locked;             // 1 byte  (9)
+                uint8_t channels;           // 1 byte  (10)
+                Settings::Prefs prefs;      // 12 bytes (11..22)
+            } info;
+
+            info.id = ID;
+            memcpy(info.version, Settings::config.version, 3);
+            info.mac[0]   = MAC[4];
+            info.mac[1]   = MAC[5];
+            info.powerOn0 = Settings::prefs.ch[0].powerOn;
+            info.locked   = Settings::locked ? 1 : 0;
+            info.channels = Settings::board.channels;
+            info.prefs    = Settings::prefs;
+
+        #endif
 
         Mqtt::publish(
             Mqtt::topics.state,
@@ -166,10 +221,12 @@ namespace Commands {
         );
     }
 
-    static void handleCmd(uint8_t cmd) {
+    static void handleCmd(const uint8_t* payload, unsigned int length) {
+        const uint8_t cmd = payload[0];
 
         #if defined(DEVICE_TYPE_BLIND)
 
+            (void) length;
             if (cmd <= 100) {Blinds::Position::set(cmd * 100); return;}
 
             switch (static_cast<Cmd>(cmd)) {
@@ -187,14 +244,16 @@ namespace Commands {
 
         #elif defined(DEVICE_TYPE_LIGHT)
 
-            if (cmd <= 100) {Lights::set(cmd > 0); return;}
+            const uint8_t ch = (length >= 2) ? payload[1] : 0;
+
+            if (cmd <= 100) {Lights::set(ch, cmd > 0); return;}
 
             switch (static_cast<Cmd>(cmd)) {
-                case Cmd::ON: Lights::set(true); break;
-                case Cmd::OFF: Lights::set(false); break;
-                case Cmd::TOGGLE: Lights::toggle(); break;
-                case Cmd::PING: ping(); break;
-                case Cmd::STATE: publishState(); break;
+                case Cmd::ON:     Lights::set(ch, true); break;
+                case Cmd::OFF:    Lights::set(ch, false); break;
+                case Cmd::TOGGLE: Lights::toggle(ch); break;
+                case Cmd::PING:   ping(); break;
+                case Cmd::STATE:  publishState(); break;
                 default: break;
             }
 
@@ -232,26 +291,90 @@ namespace Commands {
                         memcpy(&Settings::state.currentPosition, data, sizeof(uint16_t));
                         Settings::save();
                     } break;
+
+                case AdminCmd::SET_PREFS:
+                    if (dataLen == sizeof(Settings::Prefs)) {
+                        Settings::Prefs next;
+                        memcpy(&next, data, sizeof(Settings::Prefs));
+                        /* Reject zero or excessive travel times that could overheat motor/PSU */
+                        if (next.upTime >= 100 && next.upTime <= 12000 &&
+                            next.downTime >= 100 && next.downTime <= 12000 &&
+                            next.downPosition <= 10000) {
+                            Settings::prefs = next;
+                            Settings::save();
+                        }
+                    } break;
+
+                case AdminCmd::SET_LOCK:
+                    if (dataLen == 1 && data[0] <= 1) {
+                        const bool lock = data[0] == 1;
+                        if (lock != Settings::locked) {
+                            if (lock) stopDevice();
+                            Settings::saveState();
+                            Settings::locked = lock;
+                            Settings::saveLock();
+                            Mode::set(lock ? Mode::LOCKED : Mode::NORMAL);
+                        }
+                        publishInfo();
+                    } break;
+            #elif defined(DEVICE_TYPE_LIGHT)
+                case AdminCmd::SET_PREFS:
+                    if (dataLen == 1 && data[0] <= Settings::POWER_ON_LAST) {
+                        Settings::prefs.ch[0].powerOn = data[0];
+                        Settings::savePrefs();
+                        publishInfo();
+                    } else if (dataLen == sizeof(Settings::Prefs)) {
+                        memcpy(&Settings::prefs, data, sizeof(Settings::Prefs));
+                        Settings::savePrefs();
+                        Lights::showState();
+                        Lights::syncSatellites();
+                        publishInfo();
+                    } break;
+
+                case AdminCmd::SET_LOCK:
+                    if (dataLen == 1 && data[0] <= 1) {
+                        const bool lock = data[0] == 1;
+                        if (lock != Settings::locked) {
+                            Settings::saveState();
+                            Settings::locked = lock;
+                            Settings::saveLock();
+                            Mode::set(lock ? Mode::LOCKED : Mode::NORMAL);
+                        }
+                        publishInfo();
+                    } else if (dataLen == 2 && data[0] <= 1 && data[1] < Settings::board.channels) {
+                        Lights::setChannelLock(data[1], data[0] == 1);
+                        publishInfo();
+                        publishState();
+                    } break;
+
+                case AdminCmd::SET_CHANNEL:
+                    if (dataLen == 1 + sizeof(Settings::ChannelBinding) && data[0] < Settings::MAX_CHANNELS) {
+                        const uint8_t ch = data[0];
+                        memcpy(&Settings::prefs.ch[ch], data + 1, sizeof(Settings::ChannelBinding));
+                        Settings::savePrefs();
+                        Lights::showState();
+                        Lights::syncSatellites();
+                        publishInfo();
+                        publishState();
+                    } break;
+
+                case AdminCmd::SET_PINS:
+                    if (dataLen == sizeof(Pins::BoardPins)) {
+                        Pins::BoardPins next;
+                        memcpy(&next, data, sizeof(Pins::BoardPins));
+                        if (Pins::isValidBoard(next)) {
+                            Settings::board = next;
+                            Settings::saveBoard();
+                            publishInfo();
+                            Settings::reboot();
+                        }
+                    } else if (dataLen == 1 && data[0] == Pins::PRESET_BSEED_1G) {
+                        Settings::board = Pins::bseed1G();
+                        Settings::saveBoard();
+                        publishInfo();
+                        Settings::reboot();
+                    } break;
             #endif
-
-            case AdminCmd::SET_PREFS:
-                if (dataLen == sizeof(Settings::Prefs)) {
-                    memcpy(&Settings::prefs, data, sizeof(Settings::Prefs));
-                    Settings::save();
-                } break;
-
-            case AdminCmd::SET_LOCK:
-                if (dataLen == 1 && data[0] <= 1) {
-                    const bool lock = data[0] == 1;
-                    if (lock != Settings::locked) {
-                        if (lock) stopDevice(); // Stop first, so the position it ends at is the one kept
-                        Settings::saveState(); // Same flash as the lock, no write if it didn't change
-                        Settings::locked = lock;
-                        Settings::saveLock();
-                        Mode::set(lock ? Mode::LOCKED : Mode::NORMAL);
-                    }
-                    publishInfo(); // Confirms the lock state to the API
-                } break;
 
             default: break;
         }
@@ -287,7 +410,15 @@ namespace Commands {
             const auto* prov = reinterpret_cast<const ProvisionData*>(payload);
             snprintf(Settings::config.deviceID, 6, "%c%02d%02d",
                      prov->id.type, prov->id.zone % 100, prov->id.device % 100);
-            if (withPrefs) Settings::prefs = prov->prefs;
+            if (withPrefs) {
+                Settings::prefs = prov->prefs;
+            }
+            #if defined(DEVICE_TYPE_LIGHT)
+                else if (prov->id.type == 'L' && Settings::prefs.ch[0].lightId == 0) {
+                    /* Default ch0 logical light ID from Lzzdd when provisioned without explicit bindings */
+                    Settings::prefs.ch[0].lightId = static_cast<uint16_t>((prov->id.zone << 8) | prov->id.device);
+                }
+            #endif
 
             /* Reboot with new deviceID to build new topics */
             stopDevice();
@@ -298,7 +429,7 @@ namespace Commands {
 
         /* Common topic commands */
         if (strcmp(topic, Mqtt::topics.cmd) == 0) {
-            handleCmd(payload[0]);
+            handleCmd(payload, length);
         }
 
         /* Admin topic commands */

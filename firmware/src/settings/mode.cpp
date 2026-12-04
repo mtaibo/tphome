@@ -1,5 +1,6 @@
 #include "mode.h"
 #include "leds.h"
+#include "settings.h"
 
 #if defined(DEVICE_TYPE_LIGHT)
     #include "lights.h"
@@ -43,11 +44,15 @@ namespace Mode {
 
             if (mode == NORMAL) {
                 if (previous == LOCKED) Hardware::enableLight();
-                Leds::set(Pins::LED_NET, Leds::OFF); // Network::update sets it again
+                Leds::set(Settings::board.ledNet, Leds::OFF); // Network::update sets it again
                 Lights::showState();
             }
 
-            else if (mode == CONNECTION) Leds::set(Pins::LED_STATE, Leds::OFF); // LED_NET from Network::update
+            else if (mode == CONNECTION) {
+                for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
+                    Leds::set(Settings::board.led[ch], Leds::OFF);
+                }
+            }
 
             else if (mode == LOCKED) Leds::off(); // Backlight too
 

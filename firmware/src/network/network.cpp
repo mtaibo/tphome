@@ -8,13 +8,18 @@
 #include "mode.h"
 #include "leds.h"
 
+#if defined(DEVICE_TYPE_LIGHT)
+    #include "peer.h"
+#endif
+
 namespace Network {
 
-    /* Reboot after this long without WiFi + MQTT, the ESP8266 WiFi stack
-     * sometimes gets stuck and only a restart brings it back */
-    static constexpr uint32_t OFFLINE_REBOOT = 15UL * 60UL * 1000UL; // 15 min
-
-    static uint32_t _lastOnline = 0;
+    #if defined(DEVICE_TYPE_BLIND)
+        /* Reboot after this long without WiFi + MQTT, the ESP8266 WiFi stack
+         * sometimes gets stuck and only a restart brings it back */
+        static constexpr uint32_t OFFLINE_REBOOT = 15UL * 60UL * 1000UL; // 15 min
+        static uint32_t _lastOnline = 0;
+    #endif
 
     void setup() {
         /* First, so a locked switch turns its backlight off before WiFi starts */
@@ -22,6 +27,9 @@ namespace Network {
         Wifi::setup();
         Mqtt::setup();
         Mqtt::setCallback(Commands::callback);
+        #if defined(DEVICE_TYPE_LIGHT)
+            Peer::setup();
+        #endif
     }
 
     bool isConnected() {
@@ -30,55 +38,82 @@ namespace Network {
 
     void update(bool busy) {
 
-        bool hadWifi = Wifi::isConnected();
+        const bool hadWifi = Wifi::isConnected();
+        const bool hadMqtt = Mqtt::isConnected();
         Wifi::update();
 
         if (Wifi::isConnected()) {
             Mqtt::update(busy);
-            if (Mqtt::isConnected()) Commands::update();
+            if (Mqtt::isConnected()) {
+                /* Re-sync TPCloud immediately when MQTT comes back after an outage */
+                if (!hadMqtt) Commands::publishState();
+                Commands::update();
+            }
         }
         else if (hadWifi) Mqtt::drop();
 
-        uint32_t now = millis();
-        if (isConnected()) _lastOnline = now;
-        else if (!busy && !Mode::is(Mode::Value::CONNECTION) && now - _lastOnline >= OFFLINE_REBOOT) Settings::reboot();
+        #if defined(DEVICE_TYPE_LIGHT)
+            Peer::update();
+        #endif
 
         #if defined(DEVICE_TYPE_BLIND)
 
+            uint32_t now = millis();
+            if (isConnected()) _lastOnline = now;
+            else if (!busy && !Mode::is(Mode::Value::CONNECTION) && now - _lastOnline >= OFFLINE_REBOOT) Settings::reboot();
+
+            static int8_t shownNormal = -1;
+            static int8_t shownConn   = -1;
+
             if (Mode::is(Mode::Value::NORMAL)) {
-                if (isConnected()) Leds::set(Pins::LED_GREEN, Leds::OFF);
-                else Leds::set(Pins::LED_GREEN, Leds::ON);
+                shownConn = -1;
+                const int8_t online = isConnected() ? 1 : 0;
+                if (online != shownNormal) {
+                    shownNormal = online;
+                    Leds::set(Pins::LED_GREEN, online ? Leds::OFF : Leds::ON);
+                }
             }
 
-            if (Mode::is(Mode::Value::CONNECTION)) {
-                if (Wifi::isConnected()) Leds::set(Pins::LED_MID, Leds::BLUE);
-                else Leds::set(Pins::LED_MID, Leds::RED);
-
-                if (Mqtt::isConnected()) Leds::set(Pins::LED_BTM, Leds::BLUE);
-                else Leds::set(Pins::LED_BTM, Leds::RED);
+            else if (Mode::is(Mode::Value::CONNECTION)) {
+                shownNormal = -1;
+                const int8_t status = (Wifi::isConnected() ? 1 : 0) | (Mqtt::isConnected() ? 2 : 0);
+                if (status != shownConn) {
+                    shownConn = status;
+                    Leds::set(Pins::LED_MID, (status & 1) ? Leds::BLUE : Leds::RED);
+                    Leds::set(Pins::LED_BTM, (status & 2) ? Leds::BLUE : Leds::RED);
+                }
             }
+
+            else { shownNormal = -1; shownConn = -1; }
 
         #elif defined(DEVICE_TYPE_LIGHT)
 
             /* One network led: in normal mode on while offline, like the blinds' green one.
              * In connection mode it blinks fast without WiFi, slow without MQTT, solid when both are up */
-            static int8_t shown = -1; // Blinking restarts on every Leds::set, only set it on changes
+            static int8_t shownNormal = -1;
+            static int8_t shownConn   = -1; // Blinking restarts on every Leds::set, only set it on changes
+            const uint8_t netLed = Settings::board.ledNet;
 
             if (Mode::is(Mode::Value::NORMAL)) {
-                shown = -1;
-                Leds::set(Pins::LED_NET, isConnected() ? Leds::OFF : Leds::ON);
-            }
-
-            else if (Mode::is(Mode::Value::CONNECTION)) {
-                const int8_t status = isConnected() ? 2 : Wifi::isConnected() ? 1 : 0;
-                if (status != shown) {
-                    shown = status;
-                    if (status == 2) Leds::set(Pins::LED_NET, Leds::ON);
-                    else Leds::set(Pins::LED_NET, Leds::BLINK, status == 1 ? Leds::SLOW : Leds::FAST);
+                shownConn = -1;
+                const int8_t online = isConnected() ? 1 : 0;
+                if (online != shownNormal) {
+                    shownNormal = online;
+                    Leds::set(netLed, online ? Leds::OFF : Leds::ON);
                 }
             }
 
-            else shown = -1;
+            else if (Mode::is(Mode::Value::CONNECTION)) {
+                shownNormal = -1;
+                const int8_t status = isConnected() ? 2 : Wifi::isConnected() ? 1 : 0;
+                if (status != shownConn) {
+                    shownConn = status;
+                    if (status == 2) Leds::set(netLed, Leds::ON);
+                    else Leds::set(netLed, Leds::BLINK, status == 1 ? Leds::SLOW : Leds::FAST);
+                }
+            }
+
+            else { shownNormal = -1; shownConn = -1; }
 
         #endif
     }

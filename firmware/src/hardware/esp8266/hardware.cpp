@@ -26,6 +26,13 @@ namespace Hardware {
         ESP.restart();
     }
 
+    void feedWatchdog() {
+        ESP.wdtFeed();
+    }
+
+    void pauseWatchdog() {}
+    void resumeWatchdog() {}
+
     void setup() {
 
         LedGreen::setup();

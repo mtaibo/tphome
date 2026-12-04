@@ -22,6 +22,7 @@ generate_credentials() {
   MQTT_PORT=$(get MQTT_PORT)
   MQTT_USER=$(get MQTT_USER)
   MQTT_PASS=$(get MQTT_PASS)
+  PEER_KEY=$(get PEER_KEY)
 
   cat > "$CREDENTIALS_H" <<EOF
 #ifndef CREDENTIALS_H
@@ -38,6 +39,10 @@ generate_credentials() {
 #define MQTT_PORT                   ${MQTT_PORT:-1883}
 #define MQTT_USER                   "$MQTT_USER"
 #define MQTT_PASS                   "$MQTT_PASS"
+
+// -----------  Peer (UDP/BLE) -----------
+
+#define PEER_KEY                    "$PEER_KEY"
 
 #endif
 EOF

@@ -50,6 +50,7 @@ namespace Mqtt {
     }
 
     bool publish(const char* topic, const uint8_t* payload, unsigned int length) {
+        if (!_state.isConnected) return false;
         return _client.publish(topic, payload, length);
     }
 
@@ -92,10 +93,11 @@ namespace Mqtt {
 
         _client.setServer(Settings::config.mqttIP, Settings::config.mqttPort);
         _client.setBufferSize(Sizes::MQTT_BUFFER);
-        /* connect() blocks the loop, keep every wait short on a local broker */
+        /* connect() blocks the loop, keep every wait short on a local broker.
+         * 120 s keepalive halves 24/7 periodic WiFi TX bursts while LWT stays responsive */
         _wifiClient.setTimeout(2000);
         _client.setSocketTimeout(2);
-        _client.setKeepAlive(60);
+        _client.setKeepAlive(120);
     }
 
     void update(bool busy) {

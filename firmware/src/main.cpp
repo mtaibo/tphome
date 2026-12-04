@@ -46,7 +46,10 @@ void loop() {
         Lights::update();
     #endif
 
-    /* Give the CPU idle time so the WiFi modem can sleep between beacons,
-     * 10 ms is the resolution every timer in the firmware already works with */
-    delay(10);
+    Hardware::feedWatchdog();
+
+    /* Give the CPU generous idle time so the WiFi modem stays in DTIM sleep.
+     * 20 ms idle (50 Hz) halves CPU wakeups 24/7 while keeping 10 ms precision
+     * while a blind motor is actively moving */
+    delay(busy ? 10 : 20);
 }

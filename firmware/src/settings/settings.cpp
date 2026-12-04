@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "defaults.h"
 #include "leds.h"
+#include "mqtt.h"
 #include "diagnostics.h"
 #include "hardware/board.h"
 
@@ -14,20 +15,63 @@
 #endif
 
 namespace Settings {
-    
+
     Config config;
     Prefs prefs;
     State state;
     bool locked = false;
 
+    #if defined(DEVICE_TYPE_LIGHT)
+        Pins::BoardPins board = Pins::bseed1G();
+    #endif
+
     Preferences storage;
+
+    #if defined(DEVICE_TYPE_LIGHT)
+        /* Parse "Lzzdd" into packed 16-bit ID (zone << 8 | device), 0 if not a light ID */
+        static uint16_t parseLightId(const char* id) {
+            if (!id || strlen(id) < 5 || id[0] != 'L') return 0;
+            const uint8_t zone = (uint8_t)((id[1] - '0') * 10 + (id[2] - '0'));
+            const uint8_t dev  = (uint8_t)((id[3] - '0') * 10 + (id[4] - '0'));
+            return (uint16_t)((zone << 8) | dev);
+        }
+
+        static void initLightDefaults(uint8_t powerOn0, uint8_t on0) {
+            memset(&prefs, 0, sizeof(Prefs));
+            memset(&state, 0, sizeof(State));
+
+            prefs.ch[0] = {
+                parseLightId(config.deviceID),
+                ROLE_MASTER,
+                0,
+                powerOn0 <= POWER_ON_LAST ? powerOn0 : Defaults::POWER_ON,
+                0
+            };
+
+            if (board.channels >= 2) {
+                prefs.ch[1] = {0, ROLE_MASTER, 1, Defaults::POWER_ON, 0};
+            } else {
+                prefs.ch[1] = {0, ROLE_OFF, 0xFF, Defaults::POWER_ON, 0};
+            }
+
+            state.on[0] = on0 ? 1 : 0;
+            state.on[1] = 0;
+        }
+    #endif
 
     void reboot() {
         #if defined(DEVICE_TYPE_BLIND)
             Hardware::relaysOff(); // Never leave a motor running through the wait below
         #endif
         Leds::off();
-        delay(3000);
+        /* Let any final MQTT ack/info flush, then turn off the radio before waiting */
+        delay(100);
+        Mqtt::drop();
+        Hardware::Wifi::sleep();
+        for (uint8_t i = 0; i < 29; ++i) {
+            Hardware::feedWatchdog();
+            delay(100);
+        }
         Hardware::restart();
     }
 
@@ -63,20 +107,21 @@ namespace Settings {
             prefs.invertedRelays = Defaults::INVERTED_RELAYS;
             state.currentPosition = Defaults::START_POSITION;
         #elif defined(DEVICE_TYPE_LIGHT)
-            prefs.powerOn = Defaults::POWER_ON;
-            state.on = 0;
+            board = Pins::bseed1G();
+            initLightDefaults(Defaults::POWER_ON, 0);
+            saveBoard();
         #endif
-        
+
         save();
     }
 
     // Save only the state settings struct, this function will be called just when
-    // the blind was moving and stops
+    // the blind stops or a light with POWER_ON_LAST changes state
     void saveState() {
         State storedState;
         storage.begin("storage", false);
-        storage.getBytes("s", &storedState, sizeof(State));
-        if (memcmp(&state, &storedState, sizeof(State)) != 0) {
+        size_t sz = storage.getBytes("s", &storedState, sizeof(State));
+        if (sz != sizeof(State) || memcmp(&state, &storedState, sizeof(State)) != 0) {
             storage.putBytes("s", &state, sizeof(State));
             Diagnostics::flashWrites++;
         }
@@ -93,6 +138,30 @@ namespace Settings {
         storage.end();
     }
 
+    #if defined(DEVICE_TYPE_LIGHT)
+        void saveBoard() {
+            Pins::BoardPins storedBoard;
+            storage.begin("storage", false);
+            size_t sz = storage.getBytes("b", &storedBoard, sizeof(Pins::BoardPins));
+            if (sz != sizeof(Pins::BoardPins) || memcmp(&board, &storedBoard, sizeof(Pins::BoardPins)) != 0) {
+                storage.putBytes("b", &board, sizeof(Pins::BoardPins));
+                Diagnostics::flashWrites++;
+            }
+            storage.end();
+        }
+
+        void savePrefs() {
+            Prefs storedPrefs;
+            storage.begin("storage", false);
+            size_t sz = storage.getBytes("p", &storedPrefs, sizeof(Prefs));
+            if (sz != sizeof(Prefs) || memcmp(&prefs, &storedPrefs, sizeof(Prefs)) != 0) {
+                storage.putBytes("p", &prefs, sizeof(Prefs));
+                Diagnostics::flashWrites++;
+            }
+            storage.end();
+        }
+    #endif
+
     void save() {
 
         // Temp variables to store current config and prefs on the flash memory
@@ -102,24 +171,22 @@ namespace Settings {
 
         storage.begin("storage", false); // Open storage on write mode (false)
 
-        // Load the more persistent settings divisions from storage to check if they
-        // are the same as the intended to save
-        storage.getBytes("c", &storedConfig, sizeof(Config));
-        storage.getBytes("p", &storedPrefs, sizeof(Prefs));
-        storage.getBytes("s", &storedState, sizeof(State));
+        size_t szC = storage.getBytes("c", &storedConfig, sizeof(Config));
+        size_t szP = storage.getBytes("p", &storedPrefs, sizeof(Prefs));
+        size_t szS = storage.getBytes("s", &storedState, sizeof(State));
 
         // Save every settings division to storage only if the data actually changed
-        if (memcmp(&config, &storedConfig, sizeof(Config)) != 0) {
+        if (szC != sizeof(Config) || memcmp(&config, &storedConfig, sizeof(Config)) != 0) {
             storage.putBytes("c", &config, sizeof(Config));
             Diagnostics::flashWrites++;
         }
 
-        if (memcmp(&prefs, &storedPrefs, sizeof(Prefs)) != 0) {
+        if (szP != sizeof(Prefs) || memcmp(&prefs, &storedPrefs, sizeof(Prefs)) != 0) {
             storage.putBytes("p", &prefs, sizeof(Prefs));
             Diagnostics::flashWrites++;
         }
 
-        if (memcmp(&state, &storedState, sizeof(State)) != 0) {
+        if (szS != sizeof(State) || memcmp(&state, &storedState, sizeof(State)) != 0) {
             storage.putBytes("s", &state, sizeof(State));
             Diagnostics::flashWrites++;
         }
@@ -129,19 +196,52 @@ namespace Settings {
 
     void load() {
 
-        // Open storage on flash memory on only-read mode (true)
+        // Open storage on flash memory on read-only mode (true)
         storage.begin("storage", true);
 
-        // Load every settings division from storage
         size_t sizeConfig = storage.getBytes("c", &config, sizeof(Config));
-        size_t sizePrefs = storage.getBytes("p", &prefs, sizeof(Prefs));
-        size_t sizeState = storage.getBytes("s", &state, sizeof(State));
+        size_t sizePrefs  = storage.getBytes("p", &prefs, sizeof(Prefs));
+        size_t sizeState  = storage.getBytes("s", &state, sizeof(State));
         locked = storage.getBool("l", false);
+
+        #if defined(DEVICE_TYPE_LIGHT)
+            size_t sizeBoard = storage.getBytes("b", &board, sizeof(Pins::BoardPins));
+        #endif
 
         storage.end();
 
-        // Check if every block on memory exists and corresponds to its real memory size
-        if (sizeConfig != sizeof(Config) || sizePrefs != sizeof(Prefs) || sizeState != sizeof(State)) defaults();
+        #if defined(DEVICE_TYPE_BLIND)
+
+            if (sizeConfig != sizeof(Config) || sizePrefs != sizeof(Prefs) || sizeState != sizeof(State)) {
+                defaults();
+            }
+
+        #elif defined(DEVICE_TYPE_LIGHT)
+
+            if (sizeConfig != sizeof(Config)) {
+                defaults();
+                return;
+            }
+
+            /* Preserve existing WiFi/MQTT/deviceID when OTA-upgrading from v1.0.x */
+            if (sizeBoard != sizeof(Pins::BoardPins) || !Pins::isValidBoard(board)) {
+                board = Pins::bseed1G();
+                saveBoard();
+            }
+
+            if (sizePrefs != sizeof(Prefs) || sizeState != sizeof(State)) {
+                /* v1.0.x stored 1-byte Prefs (powerOn) and 1-byte State (on) */
+                const uint8_t oldPowerOn = (sizePrefs == 1)
+                    ? *reinterpret_cast<const uint8_t*>(&prefs)
+                    : Defaults::POWER_ON;
+                const uint8_t oldOn = (sizeState == 1)
+                    ? *reinterpret_cast<const uint8_t*>(&state)
+                    : 0;
+                initLightDefaults(oldPowerOn, oldOn);
+                save();
+            }
+
+        #endif
     }
 
     void setup() {

@@ -4,6 +4,10 @@
 #include <stdint.h> // Module for uint8_t and uint16_t
 #include "defaults.h"
 
+#if defined(DEVICE_TYPE_LIGHT) && defined(DEVICE_HARDWARE_BK7231N)
+    #include "hardware/bk7231n/pinout.h"
+#endif
+
 namespace Settings {
 
     struct __attribute__((__packed__)) Config {
@@ -40,16 +44,41 @@ namespace Settings {
 
     #elif defined(DEVICE_TYPE_LIGHT)
 
-        /* What the light does when the switch powers up */
+        static constexpr uint8_t MAX_CHANNELS = Pins::MAX_CHANNELS;
+
+        /* What a MASTER channel does when the switch powers up */
         enum PowerOn : uint8_t { POWER_ON_OFF = 0, POWER_ON_ON = 1, POWER_ON_LAST = 2 };
 
+        /* Role of each physical touch button on a 1G/2G switch */
+        enum ChannelRole : uint8_t {
+            ROLE_OFF       = 0, // Unused / disabled channel
+            ROLE_MASTER    = 1, // Drives local relayIdx and broadcasts STATE to peers
+            ROLE_SATELLITE = 2, // No local relay load; sends TOGGLE to lightId and mirrors LED
+        };
+
+        static constexpr uint8_t CH_FLAG_LOCKED = 0x01; // Per-light admin lock
+
+        struct __attribute__((__packed__)) ChannelBinding {
+            uint16_t lightId;   // Logical light ID: (zone << 8) | device, e.g. 0x0502 = L0502
+            uint8_t  role;      // ChannelRole
+            uint8_t  relayIdx;  // Local relay index (0..1) or 0xFF if none
+            uint8_t  powerOn;   // PowerOn
+            uint8_t  flags;     // CH_FLAG_*
+        };
+
+        static_assert(sizeof(ChannelBinding) == 6, "ChannelBinding must be 6 bytes");
+
         struct __attribute__((__packed__)) Prefs {
-            uint8_t powerOn;
+            ChannelBinding ch[MAX_CHANNELS];
         };
 
         struct __attribute__((__packed__)) State {
-            uint8_t on;
+            uint8_t on[MAX_CHANNELS];
         };
+
+        extern Pins::BoardPins board;
+        void saveBoard();
+        void savePrefs();
 
     #endif
 

@@ -6,12 +6,14 @@
 #include "settings.h"
 #include "leds.h"
 #include "commands.h"
+#include "mqtt.h"
 #include "hardware/board.h"
 
 namespace Blinds {
 
     static constexpr uint16_t TOL = 50; // Macro to compare different positions or times
     static constexpr uint32_t STOPPING_TIME = 2000; // 2.00s - Macro for time running after reaching max position
+    static constexpr uint32_t MAX_MOTOR_RUN_MS = 120000; // Hard 2 min safety cap so a relay can never stick on
 
     enum Direction { NONE, UP, DOWN };
         
@@ -75,7 +77,6 @@ namespace Blinds {
                     Settings::state.currentPosition = _motor.nextPosition;
             
             Relays::stop();
-            Leds::set(Pins::LED_MID, Leds::OFF);
             Leds::set(Pins::LED_MID, Leds::ON, Leds::MEDIUM, 0, 50);
 
             Commands::publishState();
@@ -119,15 +120,22 @@ namespace Blinds {
                         break;
                     }
 
-                    /* Publish new state */
-                    if (now - _motor.statePublishTime >= 1000) { 
+                    /* Publish new state only if broker is connected */
+                    if (now - _motor.statePublishTime >= 1000) {
                         _motor.statePublishTime = now;
-                        Commands::publishState();
+                        if (Mqtt::isConnected()) Commands::publishState();
                     }
 
                     /* Calculate delta time and delta position to modify current position */
                     uint32_t dt = now - _motor.lastTime; _motor.lastTime = now;
-                    uint32_t totalTime = (_motor.direction == DOWN) ? Settings::prefs.downTime * 10 : Settings::prefs.upTime * 10;
+                    uint32_t totalTime = (_motor.direction == DOWN) ? (uint32_t)Settings::prefs.downTime * 10UL
+                                                                    : (uint32_t)Settings::prefs.upTime * 10UL;
+
+                    /* Safety: prevent division by zero or runaway relay */
+                    if (totalTime == 0 || (now - _motor.startTime) >= MAX_MOTOR_RUN_MS) {
+                        stop();
+                        break;
+                    }
 
                     float movedPosition = ((float)dt * 10000.0f) / (float)totalTime;
 

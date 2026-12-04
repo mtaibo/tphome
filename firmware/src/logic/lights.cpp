@@ -7,52 +7,211 @@
 #include "leds.h"
 #include "mode.h"
 #include "commands.h"
+#include "peer.h"
 #include "hardware/board.h"
 
 namespace Lights {
 
-    static bool _on = false;
+    static constexpr uint32_t SATELLITE_RETRY_MS = 250;
 
-    static void _apply(bool on) {
-        _on = on;
-        Hardware::Relay::set(on);
-        Settings::state.on = on ? 1 : 0;
+    static bool _on[Settings::MAX_CHANNELS] = {};
+    static bool _peerLocked[Settings::MAX_CHANNELS] = {};
+
+    struct SatelliteRetry {
+        bool     pending = false;
+        uint32_t at      = 0;
+    };
+    static SatelliteRetry _retry[Settings::MAX_CHANNELS] = {};
+
+    static inline uint8_t channelCount() {
+        return Settings::board.channels <= Settings::MAX_CHANNELS
+            ? Settings::board.channels
+            : Settings::MAX_CHANNELS;
+    }
+
+    static void _applyLocal(uint8_t ch, bool on) {
+        _on[ch] = on;
+        const auto& b = Settings::prefs.ch[ch];
+        if (b.role == Settings::ROLE_MASTER && b.relayIdx < Settings::MAX_CHANNELS) {
+            Hardware::setRelay(b.relayIdx, on);
+        }
+        Settings::state.on[ch] = on ? 1 : 0;
+    }
+
+    static void _showChannelLed(uint8_t ch) {
+        if (!Mode::is(Mode::Value::NORMAL)) return;
+        const uint8_t ledPin = Settings::board.led[ch];
+        if (ledPin == Pins::NO_PIN) return;
+
+        /* Locked channels keep their LED off */
+        if (isLocked(ch) || Settings::prefs.ch[ch].role == Settings::ROLE_OFF) {
+            Leds::set(ledPin, Leds::OFF);
+        } else {
+            Leds::set(ledPin, _on[ch] ? Leds::ON : Leds::OFF);
+        }
     }
 
     void showState() {
-        if (Mode::is(Mode::Value::NORMAL)) Leds::set(Pins::LED_STATE, _on ? Leds::ON : Leds::OFF);
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            _showChannelLed(ch);
+        }
+    }
+
+    bool isLocked(uint8_t ch) {
+        if (Settings::locked) return true;
+        if (ch >= channelCount()) return true;
+        if (Settings::prefs.ch[ch].role == Settings::ROLE_SATELLITE && _peerLocked[ch]) return true;
+        return (Settings::prefs.ch[ch].flags & Settings::CH_FLAG_LOCKED) != 0;
+    }
+
+    void setChannelLock(uint8_t ch, bool lock) {
+        if (ch >= channelCount()) return;
+        auto& flags = Settings::prefs.ch[ch].flags;
+        const bool wasLocked = (flags & Settings::CH_FLAG_LOCKED) != 0;
+        if (lock != wasLocked) {
+            if (lock) flags |= Settings::CH_FLAG_LOCKED;
+            else      flags &= static_cast<uint8_t>(~Settings::CH_FLAG_LOCKED);
+            Settings::savePrefs();
+            _showChannelLed(ch);
+        }
+
+        const auto& b = Settings::prefs.ch[ch];
+        if (b.role == Settings::ROLE_MASTER && b.lightId != 0) {
+            Peer::sendState(b.lightId, _on[ch], isLocked(ch));
+        }
     }
 
     void setup() {
-        switch (Settings::prefs.powerOn) {
-            case Settings::POWER_ON_ON:   _apply(true); break;
-            case Settings::POWER_ON_LAST: _apply(Settings::state.on == 1); break;
-            default:                      _apply(false); break;
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            const auto& b = Settings::prefs.ch[ch];
+            if (b.role == Settings::ROLE_MASTER) {
+                switch (b.powerOn) {
+                    case Settings::POWER_ON_ON:   _applyLocal(ch, true); break;
+                    case Settings::POWER_ON_LAST: _applyLocal(ch, Settings::state.on[ch] == 1); break;
+                    default:                      _applyLocal(ch, false); break;
+                }
+            } else {
+                /* SATELLITE / OFF never energizes a local relay */
+                _on[ch] = false;
+                if (b.relayIdx < Settings::MAX_CHANNELS) Hardware::setRelay(b.relayIdx, false);
+            }
         }
         showState();
     }
 
-    void set(bool on) {
+    void set(uint8_t ch, bool on) {
+        if (ch >= channelCount()) return;
 
-        /* Locked by an admin: the light stays as it was */
-        if (Settings::locked) return;
+        const auto& b = Settings::prefs.ch[ch];
+        if (b.role == Settings::ROLE_OFF) return;
 
-        if (on != _on) {
-            _apply(on);
+        /* Locked by an admin: light stays as it was, still answer MQTT/peers */
+        if (isLocked(ch)) {
+            if (b.role == Settings::ROLE_MASTER && b.lightId != 0) {
+                Peer::sendState(b.lightId, _on[ch], true);
+            }
+            Commands::publishState();
+            return;
+        }
 
-            /* Only worth a flash write when the state comes back after a power cut */
-            if (Settings::prefs.powerOn == Settings::POWER_ON_LAST) Settings::saveState();
-            showState();
+        if (b.role == Settings::ROLE_SATELLITE) {
+            if (b.lightId != 0) {
+                Peer::sendCommand(b.lightId, on ? Peer::FrameType::CMD_ON : Peer::FrameType::CMD_OFF);
+            }
+            return;
+        }
+
+        /* MASTER channel */
+        if (on != _on[ch]) {
+            _applyLocal(ch, on);
+            if (b.powerOn == Settings::POWER_ON_LAST) Settings::saveState();
+            _showChannelLed(ch);
+        }
+
+        if (b.lightId != 0) {
+            Peer::sendState(b.lightId, _on[ch], false);
         }
 
         Commands::publishState(); // Also answers a command that changed nothing
     }
 
-    void toggle() { set(!_on); }
+    void toggle(uint8_t ch) {
+        if (ch >= channelCount()) return;
+        const auto& b = Settings::prefs.ch[ch];
+        if (b.role == Settings::ROLE_SATELLITE) {
+            press(ch);
+            return;
+        }
+        set(ch, !_on[ch]);
+    }
 
-    bool isOn() { return _on; }
+    void press(uint8_t ch) {
+        if (ch >= channelCount()) return;
+        if (isLocked(ch)) return;
 
-    void update() {}
+        const auto& b = Settings::prefs.ch[ch];
+        if (b.role == Settings::ROLE_MASTER) {
+            set(ch, !_on[ch]);
+        } else if (b.role == Settings::ROLE_SATELLITE && b.lightId != 0) {
+            Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
+            _retry[ch] = {true, millis() + SATELLITE_RETRY_MS};
+        }
+    }
+
+    bool isOn(uint8_t ch) {
+        return ch < Settings::MAX_CHANNELS ? _on[ch] : false;
+    }
+
+    void syncSatellites() {
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            const auto& b = Settings::prefs.ch[ch];
+            if (b.role == Settings::ROLE_SATELLITE && b.lightId != 0) {
+                Peer::requestState(b.lightId);
+            }
+        }
+    }
+
+    void onPeerCommand(uint16_t lightId, Peer::FrameType cmd) {
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            const auto& b = Settings::prefs.ch[ch];
+            if (b.role != Settings::ROLE_MASTER || b.lightId != lightId) continue;
+
+            switch (cmd) {
+                case Peer::FrameType::CMD_TOGGLE: set(ch, !_on[ch]); break;
+                case Peer::FrameType::CMD_ON:     set(ch, true);     break;
+                case Peer::FrameType::CMD_OFF:    set(ch, false);    break;
+                case Peer::FrameType::STATE_REQ:
+                    Peer::sendState(b.lightId, _on[ch], isLocked(ch));
+                    break;
+                default: break;
+            }
+        }
+    }
+
+    void onPeerState(uint16_t lightId, bool on, bool locked) {
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            auto& b = Settings::prefs.ch[ch];
+            if (b.role != Settings::ROLE_SATELLITE || b.lightId != lightId) continue;
+
+            _retry[ch].pending = false;
+            _on[ch] = on;
+            _peerLocked[ch] = locked;
+            _showChannelLed(ch);
+        }
+    }
+
+    void update() {
+        const uint32_t now = millis();
+        for (uint8_t ch = 0; ch < channelCount(); ++ch) {
+            if (_retry[ch].pending && static_cast<int32_t>(now - _retry[ch].at) >= 0) {
+                _retry[ch].pending = false;
+                const auto& b = Settings::prefs.ch[ch];
+                if (b.role == Settings::ROLE_SATELLITE && b.lightId != 0 && !isLocked(ch)) {
+                    Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
+                }
+            }
+        }
+    }
 }
 
 #endif // DEVICE_TYPE_LIGHT

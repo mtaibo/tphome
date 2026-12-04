@@ -13,4 +13,8 @@
 #define MQTT_USER                   ""
 #define MQTT_PASS                   ""
 
+// -----------  Peer (UDP/BLE) -----------
+
+#define PEER_KEY                    ""
+
 #endif

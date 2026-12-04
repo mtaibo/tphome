@@ -5,6 +5,7 @@
 
 #if defined(DEVICE_TYPE_LIGHT)
     #include "lights.h"
+    #include "peer.h"
 #endif
 
 #if defined(DEVICE_HARDWARE_ESP8266)
@@ -73,6 +74,12 @@ namespace Ota {
     void start(const uint8_t* version) {
 
         Leds::off();
+        #if defined(DEVICE_TYPE_LIGHT)
+            Peer::pauseForOta();
+        #endif
+        /* Disable WDT around the blocking HTTP stream + flash write so a slow
+         * OTA download never resets the switch mid-flash */
+        Hardware::pauseWatchdog();
 
         /* Building firmware direction */
         char url[100];
@@ -84,6 +91,8 @@ namespace Ota {
             const bool installed = install(Settings::config.mqttIP, PATH);
         #endif
 
+        Hardware::resumeWatchdog();
+
         if (installed) {
             memcpy(Settings::config.version, version, 3);
             Settings::save();
@@ -91,6 +100,9 @@ namespace Ota {
         }
 
         // Update failed, keep running the current firmware
+        #if defined(DEVICE_TYPE_LIGHT)
+            Peer::resumeAfterOta();
+        #endif
         if (!Settings::locked) {
             Hardware::enableLight();
             #if defined(DEVICE_TYPE_LIGHT)

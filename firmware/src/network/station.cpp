@@ -6,9 +6,17 @@
 
 namespace Wifi {
 
-    static constexpr uint32_t ATTEMPT_WINDOW = 15000; // Time each attempt gets to join the network
-    static constexpr uint32_t RETRY_MIN      =  5000; // Radio off time after the first failed attempt
-    static constexpr uint32_t RETRY_MAX      = 60000; // Longest radio off time between attempts
+    #if defined(DEVICE_TYPE_LIGHT) && defined(DEVICE_HARDWARE_BK7231N)
+        /* Shorter probe window and longer sleep backoff on lights so during a WiFi
+         * outage the switch stays in cool BLE-only mode >92% of the time */
+        static constexpr uint32_t ATTEMPT_WINDOW =  10000; // 10 s per attempt
+        static constexpr uint32_t RETRY_MIN      =   5000; // 5 s initial radio-off
+        static constexpr uint32_t RETRY_MAX      = 120000; // 120 s max radio-off
+    #else
+        static constexpr uint32_t ATTEMPT_WINDOW = 15000; // Time each attempt gets to join the network
+        static constexpr uint32_t RETRY_MIN      =  5000; // Radio off time after the first failed attempt
+        static constexpr uint32_t RETRY_MAX      = 60000; // Longest radio off time between attempts
+    #endif
 
     /* The radio is only on while connected or trying to connect, a device that
      * can't reach the router spends most of the time with the radio off */
@@ -24,6 +32,14 @@ namespace Wifi {
 
     bool isConnected() {
         return _state.phase == Phase::Online;
+    }
+
+    bool isAsleep() {
+        return _state.phase == Phase::Asleep;
+    }
+
+    bool isJoining() {
+        return _state.phase == Phase::Joining;
     }
 
     static void _attempt(uint32_t now) {
@@ -49,12 +65,15 @@ namespace Wifi {
                     _state.retryInterval = RETRY_MIN;
                     Hardware::Wifi::disconnect();
                     _attempt(now);
+                } else {
+                    Hardware::Wifi::updatePowerSave();
                 } break;
 
             case Phase::Joining:
                 if (linked) {
                     _state.phase = Phase::Online;
                     _state.retryInterval = RETRY_MIN;
+                    Hardware::Wifi::onConnected();
                 }
 
                 /* Attempt failed, turn the radio off until the next one */

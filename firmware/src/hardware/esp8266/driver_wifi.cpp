@@ -5,9 +5,12 @@
 
 namespace Hardware::Wifi {
 
-    /* 16 dBm was the last value without drops, the radio barely transmits
-     * so a lower value saves almost nothing and costs range */
-    static constexpr float TX_POWER = 16.0;
+    /* 16 dBm was the last value without drops; avoids 20.5 dBm TX peak current
+     * spikes on the switch's non-isolated AC-DC power supply */
+    static constexpr float   TX_POWER        = 16.0f;
+    /* Listen every 3 beacons (~300 ms): cuts idle WiFi RX wakeups by ~3x
+     * while keeping MQTT command latency imperceptible (<300 ms) */
+    static constexpr uint8_t LISTEN_INTERVAL = 3;
 
     /* Station mode settings, they have to be applied again after the radio wakes up */
     static void configure(const char* hostname) {
@@ -15,11 +18,14 @@ namespace Hardware::Wifi {
         /* Set wifi on station mode to just connect and don't create any AP */
         WiFi.mode(WIFI_STA);
 
+        /* 802.11g avoids both 11b long airtime TX and 11n MCS7 current peaks */
+        WiFi.setPhyMode(WIFI_PHY_MODE_11G);
+
         /* Set a hostname to identify easily the device IP and MAC address on router via its deviceID */
         WiFi.hostname(hostname);
 
-        /* Let the radio sleep between beacons and adjust the power the antenna transmits */
-        WiFi.setSleepMode(WIFI_MODEM_SLEEP);
+        /* Maximum modem sleep (wake every 3 beacons) + capped TX output power */
+        WiFi.setSleepMode(WIFI_MODEM_SLEEP, LISTEN_INTERVAL);
         WiFi.setOutputPower(TX_POWER);
     }
 
@@ -42,6 +48,13 @@ namespace Hardware::Wifi {
     void disconnect() {
         WiFi.disconnect(false);
     }
+
+    void onConnected() {
+        /* Re-apply modem sleep after association so SDK keeps MAX_SLEEP_T */
+        WiFi.setSleepMode(WIFI_MODEM_SLEEP, LISTEN_INTERVAL);
+    }
+
+    void updatePowerSave() {}
 
     void sleep() {
         WiFi.disconnect(true);

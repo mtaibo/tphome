@@ -9,22 +9,16 @@
 
 namespace Hardware { // Hardware for BK7231N (LibreTiny)
 
-    // --- BUTTONS ---
-    using BtnTouch = InputPin<Pins::BTN_TOUCH, Defaults::LONG_PULSE>;
-
-    // --- LEDS ---
-    using LedState  = OutputPin<Pins::LED_STATE>;
-    using LedNet    = OutputPin<Pins::LED_NET>;
-    using Backlight = OutputPin<Pins::BACKLIGHT, false>;
+    // --- BUTTONS (runtime, 1G or 2G from Settings::board) ---
+    RuntimeInputPin& btn(uint8_t ch);
 
     // --- RELAYS ---
-    using Relay = OutputPin<Pins::RELAY>;
+    void setRelay(uint8_t relayIdx, bool state);
+    void relaysOff();
 
-    inline void relaysOff() {Relay::off();}
-
-    // --- LIGHT CONTROL (backlight) ---
-    inline void enableLight() {Backlight::on();}
-    inline void disableLight() {Backlight::off();}
+    // --- LIGHT CONTROL (backlight, active low) ---
+    void enableLight();
+    void disableLight();
 
     // --- LED CONTROL ---
     void setState(uint8_t pin, bool state);
@@ -34,6 +28,9 @@ namespace Hardware { // Hardware for BK7231N (LibreTiny)
      * 1 hw watchdog, 2 exception, 3 sw watchdog, 4 software restart, 5 sleep wake */
     uint8_t resetReason();
     void restart();
+    void feedWatchdog();
+    void pauseWatchdog();
+    void resumeWatchdog();
 
     // --- GLOBAL SETUP ---
     void setup();
