@@ -15,6 +15,8 @@ namespace Hardware { // Hardware for BK7231N (LibreTiny)
     // --- RELAYS ---
     void setRelay(uint8_t relayIdx, bool state);
     void relaysOff();
+    bool hasPendingRelays();
+    void update();
 
     // --- LIGHT CONTROL (backlight, active low) ---
     void enableLight();

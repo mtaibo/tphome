@@ -9,6 +9,8 @@
     #include "blinds.h"
 #elif defined(DEVICE_TYPE_LIGHT)
     #include "lights.h"
+    #include "commands.h"
+    #include "network.h"
 #endif
 
 namespace Actions {
@@ -85,10 +87,20 @@ namespace Actions {
                     else if (ch == 0 && action == Buttons::MEDIUM) Settings::reboot();
                 }
 
-                /* Normal mode: touch toggles channel (MASTER or SATELLITE), 5 s enters connection mode */
+                /* Normal mode: touch toggles channel (MASTER or SATELLITE),
+                 * 2 s hold with scene & MQTT publishes scene event without toggling,
+                 * 5 s enters connection mode */
                 else {
-                    if (action == Buttons::LONG) Mode::set(Mode::Value::CONNECTION);
-                    else Lights::press(ch);
+                    if (action == Buttons::LONG) {
+                        Mode::set(Mode::Value::CONNECTION);
+                    } else if (action == Buttons::SCENE) {
+                        const uint8_t sceneId = Settings::scenes[ch];
+                        if (sceneId > 0 && Network::isConnected() && !Lights::isLocked(ch)) {
+                            Commands::publishSceneEvent(ch, sceneId);
+                        }
+                    } else {
+                        Lights::press(ch);
+                    }
                 }
             }
 

@@ -77,8 +77,10 @@ namespace Settings {
         };
 
         extern Pins::BoardPins board;
+        extern uint8_t scenes[MAX_CHANNELS]; // 0 = no scene, 1..255 = scene ID on 2s hold
         void saveBoard();
         void savePrefs();
+        void saveScenes();
 
     #endif
 
@@ -95,6 +97,8 @@ namespace Settings {
     void defaults();
 
     void saveState();
+    void markStateDirty();
+    void flushStateIfDue();
     void saveLock();
 
     void save();

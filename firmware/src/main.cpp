@@ -30,26 +30,31 @@ void loop() {
         const bool busy = false;
     #endif
 
-    Network::update(busy);
-
-    /* Check inputs */
+    /* Check inputs first so button presses take effect in the same loop cycle */
+    Buttons::update();
     Actions::check();
 
-    /* Update interface */
-    Leds::update();
-    Buttons::update();
+    Network::update(busy);
 
-    /* Update device functions */
+    /* Update device functions and non-blocking hardware queues */
     #if defined(DEVICE_TYPE_BLIND)
         Blinds::update();
     #elif defined(DEVICE_TYPE_LIGHT)
         Lights::update();
+        Hardware::update();
     #endif
+
+    /* Update interface LEDs after logic/network changes */
+    Leds::update();
 
     Hardware::feedWatchdog();
 
     /* Give the CPU generous idle time so the WiFi modem stays in DTIM sleep.
-     * 20 ms idle (50 Hz) halves CPU wakeups 24/7 while keeping 10 ms precision
-     * while a blind motor is actively moving */
-    delay(busy ? 10 : 20);
+     * Drop to 5 ms while a touch or staggered relay is active for crisp responsiveness */
+    #if defined(DEVICE_TYPE_LIGHT)
+        const bool responsive = Buttons::isAnyPressed() || Hardware::hasPendingRelays();
+        delay(responsive ? 5 : 20);
+    #else
+        delay(busy ? 10 : 20);
+    #endif
 }

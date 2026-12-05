@@ -62,7 +62,8 @@ namespace Commands {
             SET_PREFS   = 0xA5, // 1 byte (legacy ch0 powerOn) or sizeof(Settings::Prefs) (12 B)
             SET_LOCK    = 0xA6, // 1 byte (device lock) or 2 bytes [lock, ch] (per-channel lock)
             SET_CHANNEL = 0xA7, // 7 bytes: [ch, ChannelBinding(6)]
-            SET_PINS    = 0xA8, // 10 bytes (BoardPins) or 1 byte preset (0 = Bseed 1G)
+            SET_PINS    = 0xA8, // 10 bytes (BoardPins) or 1 byte preset (0 = 1G, 1 = 2G)
+            SET_SCENES  = 0xA9, // 2 bytes: [scene0, scene1] (0 = none, 1..255 = scene ID)
         };
 
     #endif
@@ -79,6 +80,16 @@ namespace Commands {
         DeviceID id;
         Settings::Prefs prefs;
     };
+
+    #if defined(DEVICE_TYPE_LIGHT)
+        /* Atomic v2.1 provisioning: DeviceID(3) + Prefs(12) + BoardPins(10) = 25 B */
+        struct __attribute__((packed)) ProvisionDataV2 {
+            DeviceID id;
+            Settings::Prefs prefs;
+            Pins::BoardPins board;
+        };
+        static_assert(sizeof(ProvisionDataV2) == 25, "ProvisionDataV2 must be 25 bytes");
+    #endif
 
     /* Global ping answers are spread over a random delay so every device doesn't
      * publish at once, the wait runs from update() instead of blocking the callback */
@@ -153,6 +164,14 @@ namespace Commands {
         #endif
     }
 
+    #if defined(DEVICE_TYPE_LIGHT)
+        void publishSceneEvent(uint8_t ch, uint8_t sceneId) {
+            if (sceneId == 0) return;
+            const uint8_t payload[3] = {0x01 /* EVT_SCENE */, ch, sceneId};
+            Mqtt::publish(Mqtt::topics.event, payload, sizeof(payload));
+        }
+    #endif
+
     static void publishInfo() {
 
         uint8_t MAC[6];
@@ -191,26 +210,31 @@ namespace Commands {
 
         #elif defined(DEVICE_TYPE_LIGHT)
 
-            /* First 10 bytes keep exact v1.0.x layout (id[3], ver[3], mac[2], powerOn0, locked)
-             * so older APIs still read them; v2 API reads the extended board/channel block */
+            /* First 10 bytes keep exact v1.0.x layout, 11..22 v2.0 layout, 23..34 v2.1 layout */
             struct __attribute__((packed)) Info {
-                DeviceID id;                // 3 bytes (0..2)
-                uint8_t version[3];         // 3 bytes (3..5)
-                uint8_t mac[2];             // 2 bytes (6..7)
-                uint8_t powerOn0;           // 1 byte  (8)
-                uint8_t locked;             // 1 byte  (9)
-                uint8_t channels;           // 1 byte  (10)
-                Settings::Prefs prefs;      // 12 bytes (11..22)
+                DeviceID id;                           // 3 bytes  (0..2)
+                uint8_t version[3];                    // 3 bytes  (3..5)
+                uint8_t mac[2];                        // 2 bytes  (6..7)
+                uint8_t powerOn0;                      // 1 byte   (8)
+                uint8_t locked;                        // 1 byte   (9)
+                uint8_t channels;                      // 1 byte   (10)
+                Settings::Prefs prefs;                 // 12 bytes (11..22)
+                Pins::BoardPins board;                 // 10 bytes (23..32)
+                uint8_t scenes[Settings::MAX_CHANNELS];// 2 bytes  (33..34)
             } info;
+
+            static_assert(sizeof(Info) == 35, "Light Info must be 35 bytes");
 
             info.id = ID;
             memcpy(info.version, Settings::config.version, 3);
-            info.mac[0]   = MAC[4];
-            info.mac[1]   = MAC[5];
-            info.powerOn0 = Settings::prefs.ch[0].powerOn;
-            info.locked   = Settings::locked ? 1 : 0;
-            info.channels = Settings::board.channels;
-            info.prefs    = Settings::prefs;
+            info.mac[0]    = MAC[4];
+            info.mac[1]    = MAC[5];
+            info.powerOn0  = Settings::prefs.ch[0].powerOn;
+            info.locked    = Settings::locked ? 1 : 0;
+            info.channels  = Settings::board.channels;
+            info.prefs     = Settings::prefs;
+            info.board     = Settings::board;
+            memcpy(info.scenes, Settings::scenes, Settings::MAX_CHANNELS);
 
         #endif
 
@@ -326,9 +350,9 @@ namespace Commands {
                     } else if (dataLen == sizeof(Settings::Prefs)) {
                         memcpy(&Settings::prefs, data, sizeof(Settings::Prefs));
                         Settings::savePrefs();
-                        Lights::showState();
-                        Lights::syncSatellites();
+                        Lights::onConfigChanged();
                         publishInfo();
+                        publishState();
                     } break;
 
                 case AdminCmd::SET_LOCK:
@@ -352,8 +376,7 @@ namespace Commands {
                         const uint8_t ch = data[0];
                         memcpy(&Settings::prefs.ch[ch], data + 1, sizeof(Settings::ChannelBinding));
                         Settings::savePrefs();
-                        Lights::showState();
-                        Lights::syncSatellites();
+                        Lights::onConfigChanged();
                         publishInfo();
                         publishState();
                     } break;
@@ -373,6 +396,14 @@ namespace Commands {
                         Settings::saveBoard();
                         publishInfo();
                         Settings::reboot();
+                    } break;
+
+                case AdminCmd::SET_SCENES:
+                    if (dataLen == Settings::MAX_CHANNELS) {
+                        Settings::scenes[0] = data[0];
+                        Settings::scenes[1] = data[1];
+                        Settings::saveScenes();
+                        publishInfo();
                     } break;
             #endif
 
@@ -402,8 +433,13 @@ namespace Commands {
 
             if (strcmp(topic, Mqtt::topics.def) != 0) return; // Check topic
 
-            /* The ID alone keeps the default preferences (the API sends lights just the ID) */
-            const bool withPrefs = length == sizeof(ProvisionData);
+            /* Accepts DeviceID (3 B), ProvisionData (15 B), or light ProvisionDataV2 (25 B) */
+            #if defined(DEVICE_TYPE_LIGHT)
+                const bool withBoard = length == sizeof(ProvisionDataV2);
+            #else
+                const bool withBoard = false;
+            #endif
+            const bool withPrefs = withBoard || length == sizeof(ProvisionData);
             if (!withPrefs && length != sizeof(DeviceID)) return; // Check length
 
             /* Build new deviceID and apply preferences */
@@ -417,6 +453,13 @@ namespace Commands {
                 else if (prov->id.type == 'L' && Settings::prefs.ch[0].lightId == 0) {
                     /* Default ch0 logical light ID from Lzzdd when provisioned without explicit bindings */
                     Settings::prefs.ch[0].lightId = static_cast<uint16_t>((prov->id.zone << 8) | prov->id.device);
+                }
+                if (withBoard) {
+                    const auto* prov2 = reinterpret_cast<const ProvisionDataV2*>(payload);
+                    if (Pins::isValidBoard(prov2->board)) {
+                        Settings::board = prov2->board;
+                        Settings::saveBoard();
+                    }
                 }
             #endif
 

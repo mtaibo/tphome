@@ -11,6 +11,7 @@
 #if defined(DEVICE_TYPE_LIGHT)
     #include "peer.h"
     #include "lights.h"
+    #include "buttons.h"
 #endif
 #include "hardware/board.h"
 
@@ -100,10 +101,11 @@ namespace Network {
 
             if (Mode::is(Mode::Value::NORMAL)) {
                 shownConn = -1;
-                const int8_t online = isConnected() ? 1 : 0;
-                if (online != shownNormal) {
-                    shownNormal = online;
-                    if (online) {
+                /* 0 = offline (LED on), 1 = online (LED off), 2 = 2 s scene armed (red LED on) */
+                const int8_t normalState = Buttons::isSceneArmed() ? 2 : (isConnected() ? 1 : 0);
+                if (normalState != shownNormal) {
+                    shownNormal = normalState;
+                    if (normalState == 1) {
                         bool shared = false;
                         for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
                             if (Settings::board.led[ch] == netLed) shared = true;

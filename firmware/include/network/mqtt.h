@@ -15,6 +15,7 @@ namespace Mqtt {
         char admin[Sizes::MQTT];
         char state[Sizes::MQTT];
         char log[Sizes::MQTT];
+        char event[Sizes::MQTT];
     };
 
     extern Topics topics;

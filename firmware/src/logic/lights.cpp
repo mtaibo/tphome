@@ -132,7 +132,7 @@ namespace Lights {
         /* MASTER channel */
         if (on != _on[ch]) {
             _applyLocal(ch, on);
-            if (b.powerOn == Settings::POWER_ON_LAST) Settings::saveState();
+            if (b.powerOn == Settings::POWER_ON_LAST) Settings::markStateDirty();
             _showChannelLed(ch);
         }
 
@@ -193,6 +193,34 @@ namespace Lights {
         }
     }
 
+    void onConfigChanged() {
+        bool relayOwned[Settings::MAX_CHANNELS] = {};
+        const uint8_t count = channelCount();
+
+        for (uint8_t ch = 0; ch < count; ++ch) {
+            const auto& b = Settings::prefs.ch[ch];
+            if (b.role == Settings::ROLE_MASTER && b.relayIdx < Settings::MAX_CHANNELS) {
+                relayOwned[b.relayIdx] = true;
+                Hardware::setRelay(b.relayIdx, _on[ch]);
+            } else if (b.role == Settings::ROLE_OFF) {
+                _on[ch] = false;
+                Settings::state.on[ch] = 0;
+            } else if (b.role == Settings::ROLE_SATELLITE) {
+                _peerSynced[ch] = false;
+            }
+        }
+
+        /* Immediately turn off any physical relay no longer owned by an active MASTER channel */
+        for (uint8_t r = 0; r < Settings::MAX_CHANNELS; ++r) {
+            if (!relayOwned[r]) {
+                Hardware::setRelay(r, false);
+            }
+        }
+
+        showState();
+        syncSatellites();
+    }
+
     void onPeerCommand(uint16_t lightId, Peer::FrameType cmd) {
         for (uint8_t ch = 0; ch < channelCount(); ++ch) {
             const auto& b = Settings::prefs.ch[ch];
@@ -224,6 +252,7 @@ namespace Lights {
     }
 
     void update() {
+        Settings::flushStateIfDue();
         const uint32_t now = millis();
         for (uint8_t ch = 0; ch < channelCount(); ++ch) {
             if (_syncWait[ch].pending && static_cast<int32_t>(now - _syncWait[ch].at) >= 0) {

@@ -6,7 +6,7 @@
 namespace Buttons {
 
     /* Enums to simplify code */
-    enum Action { NONE, SHORT, MEDIUM, LONG };
+    enum Action { NONE, SHORT, MEDIUM, LONG, SCENE };
 
     void update();
 
@@ -16,6 +16,8 @@ namespace Buttons {
     #if defined(DEVICE_TYPE_LIGHT)
         /* Channel-indexed action for unified 1G/2G light switches */
         Action getChannelAction(uint8_t ch);
+        bool isAnyPressed();
+        bool isSceneArmed();
     #endif
 }
 

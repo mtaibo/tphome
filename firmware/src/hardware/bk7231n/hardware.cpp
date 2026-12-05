@@ -16,7 +16,8 @@ namespace Hardware {
     static constexpr uint32_t WDT_TIMEOUT_MS      = 10000;
 
     static RuntimeInputPin _buttons[Pins::MAX_CHANNELS];
-    static bool     _relayState[Pins::MAX_CHANNELS] = {};
+    static bool     _relayState[Pins::MAX_CHANNELS]   = {};
+    static bool     _relayDesired[Pins::MAX_CHANNELS] = {};
     static uint32_t _lastRelaySwitchMs = 0;
 
     static volatile bool _zcSeen = false;
@@ -24,6 +25,9 @@ namespace Hardware {
     static void onZeroCross() {
         _zcSeen = true;
     }
+
+    static void onBtn0Change() { _buttons[0].onEdge(); }
+    static void onBtn1Change() { _buttons[1].onEdge(); }
 
     static inline void writeOut(uint8_t pin, bool state, bool activeHigh = true) {
         if (pin == Pins::NO_PIN) return;
@@ -40,19 +44,9 @@ namespace Hardware {
         return _buttons[ch < Pins::MAX_CHANNELS ? ch : 0];
     }
 
-    void setRelay(uint8_t relayIdx, bool state) {
-        if (relayIdx >= Pins::MAX_CHANNELS) return;
+    static void _driveRelayNow(uint8_t relayIdx, bool state) {
         const uint8_t pin = Settings::board.relay[relayIdx];
         if (pin == Pins::NO_PIN) return;
-
-        /* Skip if relay is already in the requested state */
-        if (_relayState[relayIdx] == state) return;
-
-        /* Stagger coil switching on 2G so the 5V supply never sees two coil inrushes at once */
-        const uint32_t sinceLast = millis() - _lastRelaySwitchMs;
-        if (_lastRelaySwitchMs != 0 && sinceLast < RELAY_STAGGER_MS) {
-            delay(RELAY_STAGGER_MS - sinceLast);
-        }
 
         /* On-demand zero-cross sync: IRQ is attached ONLY for this <=16 ms window,
          * so 24/7 idle CPU has zero 100 Hz interrupt wakeups */
@@ -75,8 +69,53 @@ namespace Hardware {
         _lastRelaySwitchMs = millis();
     }
 
+    void setRelay(uint8_t relayIdx, bool state) {
+        if (relayIdx >= Pins::MAX_CHANNELS) return;
+        const uint8_t pin = Settings::board.relay[relayIdx];
+        if (pin == Pins::NO_PIN) return;
+
+        _relayDesired[relayIdx] = state;
+
+        /* Skip if relay is already in the requested physical state */
+        if (_relayState[relayIdx] == state) return;
+
+        /* Stagger coil switching on 2G without blocking buttons or network:
+         * if another relay switched < 50 ms ago, defer to Hardware::update() */
+        const uint32_t sinceLast = millis() - _lastRelaySwitchMs;
+        if (_lastRelaySwitchMs == 0 || sinceLast >= RELAY_STAGGER_MS) {
+            _driveRelayNow(relayIdx, state);
+        }
+    }
+
+    bool hasPendingRelays() {
+        for (uint8_t i = 0; i < Pins::MAX_CHANNELS; ++i) {
+            if (Settings::board.relay[i] != Pins::NO_PIN && _relayDesired[i] != _relayState[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void update() {
+        if (_lastRelaySwitchMs != 0 && (millis() - _lastRelaySwitchMs) < RELAY_STAGGER_MS) {
+            return;
+        }
+        for (uint8_t i = 0; i < Pins::MAX_CHANNELS; ++i) {
+            if (Settings::board.relay[i] != Pins::NO_PIN && _relayDesired[i] != _relayState[i]) {
+                _driveRelayNow(i, _relayDesired[i]);
+                return; // Keep 50 ms stagger between consecutive relays
+            }
+        }
+    }
+
     void relaysOff() {
-        for (uint8_t i = 0; i < Pins::MAX_CHANNELS; ++i) setRelay(i, false);
+        for (uint8_t i = 0; i < Pins::MAX_CHANNELS; ++i) {
+            _relayDesired[i] = false;
+            if (Settings::board.relay[i] != Pins::NO_PIN && _relayState[i]) {
+                writeOut(Settings::board.relay[i], false, true);
+                _relayState[i] = false;
+            }
+        }
     }
 
     void enableLight()  { writeOut(Settings::board.backlight, true,  false); }
@@ -131,7 +170,16 @@ namespace Hardware {
             initOut(active ? b.led[i] : Pins::NO_PIN, true);
             initOut(active ? b.relay[i] : Pins::NO_PIN, true);
             _relayState[i] = false;
-            _buttons[i].setup(active ? b.btn[i] : Pins::NO_PIN, Defaults::LONG_PULSE);
+            _relayDesired[i] = false;
+            const uint8_t btnPin = active ? b.btn[i] : Pins::NO_PIN;
+            _buttons[i].setup(btnPin, Defaults::LONG_PULSE);
+            if (btnPin != Pins::NO_PIN) {
+                attachInterrupt(
+                    digitalPinToInterrupt(btnPin),
+                    i == 0 ? onBtn0Change : onBtn1Change,
+                    CHANGE
+                );
+            }
         }
 
         enableLight();

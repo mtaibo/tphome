@@ -15,6 +15,7 @@ namespace Lights {
     void setChannelLock(uint8_t ch, bool lock);    // Per-channel admin lock (persisted in Prefs)
     void showState();                              // Put every channel state LED back in NORMAL mode
     void syncSatellites();                         // Ask Masters for current state on peer connect
+    void onConfigChanged();                        // Clean up orphan relays and resync LEDs/peers
     void onPeerCommand(uint16_t lightId, Peer::FrameType cmd);
     void onPeerState(uint16_t lightId, bool on, bool locked);
     void update();

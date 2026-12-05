@@ -26,9 +26,14 @@ namespace Settings {
 
     #if defined(DEVICE_TYPE_LIGHT)
         Pins::BoardPins board = Pins::bseed1G();
+        uint8_t scenes[MAX_CHANNELS] = {0, 0};
     #endif
 
     Preferences storage;
+
+    static constexpr uint32_t STATE_SAVE_DELAY_MS = 1500;
+    static bool     _stateDirty   = false;
+    static uint32_t _stateDirtyAt = 0;
 
     #if defined(DEVICE_TYPE_LIGHT)
         /* Parse "Lzzdd" into packed 16-bit ID (zone << 8 | device), 0 if not a light ID */
@@ -66,6 +71,7 @@ namespace Settings {
         #if defined(DEVICE_TYPE_BLIND)
             Hardware::relaysOff(); // Never leave a motor running through the wait below
         #endif
+        if (_stateDirty) saveState();
         Leds::off();
         /* Let any final MQTT ack/info flush, then turn off the radios before rebooting */
         delay(100);
@@ -114,8 +120,11 @@ namespace Settings {
             state.currentPosition = Defaults::START_POSITION;
         #elif defined(DEVICE_TYPE_LIGHT)
             board = Pins::bseed1G();
+            scenes[0] = 0;
+            scenes[1] = 0;
             initLightDefaults(Defaults::POWER_ON, 0);
             saveBoard();
+            saveScenes();
         #endif
 
         save();
@@ -124,6 +133,7 @@ namespace Settings {
     // Save only the state settings struct, this function will be called just when
     // the blind stops or a light with POWER_ON_LAST changes state
     void saveState() {
+        _stateDirty = false;
         State storedState;
         storage.begin("storage", false);
         size_t sz = storage.getBytes("s", &storedState, sizeof(State));
@@ -132,6 +142,17 @@ namespace Settings {
             Diagnostics::flashWrites++;
         }
         storage.end();
+    }
+
+    void markStateDirty() {
+        _stateDirty = true;
+        _stateDirtyAt = millis();
+    }
+
+    void flushStateIfDue() {
+        if (_stateDirty && (millis() - _stateDirtyAt) >= STATE_SAVE_DELAY_MS) {
+            saveState();
+        }
     }
 
     /* Its own key, so devices from before the lock keep their stored settings */
@@ -162,6 +183,17 @@ namespace Settings {
             size_t sz = storage.getBytes("p", &storedPrefs, sizeof(Prefs));
             if (sz != sizeof(Prefs) || memcmp(&prefs, &storedPrefs, sizeof(Prefs)) != 0) {
                 storage.putBytes("p", &prefs, sizeof(Prefs));
+                Diagnostics::flashWrites++;
+            }
+            storage.end();
+        }
+
+        void saveScenes() {
+            uint8_t stored[MAX_CHANNELS] = {0, 0};
+            storage.begin("storage", false);
+            size_t sz = storage.getBytes("x", stored, sizeof(stored));
+            if (sz != sizeof(stored) || memcmp(scenes, stored, sizeof(stored)) != 0) {
+                storage.putBytes("x", scenes, sizeof(scenes));
                 Diagnostics::flashWrites++;
             }
             storage.end();
@@ -211,7 +243,12 @@ namespace Settings {
         locked = storage.getBool("l", false);
 
         #if defined(DEVICE_TYPE_LIGHT)
-            size_t sizeBoard = storage.getBytes("b", &board, sizeof(Pins::BoardPins));
+            size_t sizeBoard  = storage.getBytes("b", &board, sizeof(Pins::BoardPins));
+            size_t sizeScenes = storage.getBytes("x", scenes, sizeof(scenes));
+            if (sizeScenes != sizeof(scenes)) {
+                scenes[0] = 0;
+                scenes[1] = 0;
+            }
         #endif
 
         storage.end();

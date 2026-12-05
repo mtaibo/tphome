@@ -95,6 +95,7 @@ namespace Mqtt {
 
         snprintf(topics.global, Sizes::MQTT, "tp/a/c");
         snprintf(topics.log,    Sizes::MQTT, "tp/%s/l",  Settings::config.deviceID);
+        snprintf(topics.event,  Sizes::MQTT, "tp/%s/e",  Settings::config.deviceID);
 
         _client.setServer(Settings::config.mqttIP, Settings::config.mqttPort);
         _client.setBufferSize(Sizes::MQTT_BUFFER);
