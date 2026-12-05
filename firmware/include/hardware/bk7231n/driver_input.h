@@ -5,6 +5,13 @@
 #include "hardware/esp8266/driver_input.h"
 #include "hardware/bk7231n/pinout.h"
 
+#if defined(LIBRETINY)
+extern "C" {
+    #include <FreeRTOS.h>
+    #include <task.h>
+}
+#endif
+
 /* Runtime-pin touch input with GPIO CHANGE ISR capture, used by unified 1G/2G
  * light switches whose channel GPIOs come from FlashDB (BoardPins).
  * Zero IRQ/s at idle (preserves DTIM sleep), captures brief 20-40 ms taps even
@@ -77,7 +84,16 @@ class RuntimeInputPin {
         const uint32_t now = millis();
         const bool liveDown = (digitalRead(_pin) == LOW);
 
-        noInterrupts();
+        bool down = false;
+        uint32_t downAt = 0;
+        bool tapPending = false;
+        uint32_t tapDur = 0;
+
+        #if defined(LIBRETINY)
+            taskENTER_CRITICAL();
+        #else
+            noInterrupts();
+        #endif
         /* Reconcile live level in case an edge happened during setup or was missed */
         if (liveDown && !_isrDown) {
             _isrDown = true;
@@ -90,15 +106,19 @@ class RuntimeInputPin {
                 _isrTapDurMs = dur;
             }
         }
-        const bool down = _isrDown;
-        const uint32_t downAt = _isrDownAt;
-        const bool tapPending = _isrTapPending;
-        const uint32_t tapDur = _isrTapDurMs;
+        down = _isrDown;
+        downAt = _isrDownAt;
+        tapPending = _isrTapPending;
+        tapDur = _isrTapDurMs;
         if (tapPending) {
             _isrTapPending = false;
             _isrTapDurMs = 0;
         }
-        interrupts();
+        #if defined(LIBRETINY)
+            taskEXIT_CRITICAL();
+        #else
+            interrupts();
+        #endif
 
         if (_active) {
             if (!down) {
