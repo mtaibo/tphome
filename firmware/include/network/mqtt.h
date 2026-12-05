@@ -26,6 +26,9 @@ namespace Mqtt {
     /* WiFi is gone, close the socket now instead of waiting for the keepalive to expire */
     void drop();
 
+    /* Reset reconnect backoff when WiFi comes up so MQTT connects immediately */
+    void resetBackoff();
+
     /* busy: skip reconnect attempts, connect() blocks for a couple of seconds */
     void update(bool busy);
 

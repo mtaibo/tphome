@@ -13,8 +13,8 @@
 
 namespace Mqtt {
 
-    static constexpr uint32_t RETRY_MIN =  5000;
-    static constexpr uint32_t RETRY_MAX = 60000;
+    static constexpr uint32_t RETRY_MIN =  2000;
+    static constexpr uint32_t RETRY_MAX = 30000;
 
     enum LogEvent : uint8_t {
         LOG_BOOT           = 0x01,
@@ -47,6 +47,11 @@ namespace Mqtt {
     void drop() {
         _state.isConnected = false;
         _wifiClient.stop();
+    }
+
+    void resetBackoff() {
+        _state.attempted = false;
+        _state.reconnectInterval = RETRY_MIN;
     }
 
     bool publish(const char* topic, const uint8_t* payload, unsigned int length) {
@@ -127,39 +132,40 @@ namespace Mqtt {
 
             _state.attempted = true;
             _state.lastTime = now;
-            _state.reconnectInterval = min(_state.reconnectInterval * 2, RETRY_MAX);
             _wifiClient.stop();
 
-            _client.connect(
+            if (!_client.connect(
                 Settings::config.deviceID,
                 Settings::config.mqttUser,
                 Settings::config.mqttPass,
 
                 topics.state, 1, false,
                 offlineMsg
-            );
-
-        } else {
-            _state.isConnected = true;
-            _state.lastTime = now;
-            _state.reconnectInterval = RETRY_MIN;
-
-            /* Subscribe before the log: the API answers BOOT/MQTT_CONNECTED right away
-             * (it resends the lock), and that answer is lost if it beats the subscription */
-            if (strlen(Settings::config.deviceID) == 4) _client.subscribe(topics.def);
-            else {
-                _client.subscribe(topics.cmd);
-                _client.subscribe(topics.admin);
+            )) {
+                _state.reconnectInterval = min(_state.reconnectInterval * 2, RETRY_MAX);
+                return;
             }
-
-            _client.subscribe(topics.global);
-
-            if (_state.firstConnect) {
-                uint8_t reason = Hardware::resetReason();
-                _publishLog(LOG_BOOT, &reason, 1);
-            } else _publishLog(LOG_MQTT_CONNECTED);
-            _state.firstConnect = false;
-            _checkAndReportFlashWrites();
         }
+
+        _state.isConnected = true;
+        _state.lastTime = millis();
+        _state.reconnectInterval = RETRY_MIN;
+
+        /* Subscribe before the log: the API answers BOOT/MQTT_CONNECTED right away
+         * (it resends the lock), and that answer is lost if it beats the subscription */
+        if (strlen(Settings::config.deviceID) == 4) _client.subscribe(topics.def);
+        else {
+            _client.subscribe(topics.cmd);
+            _client.subscribe(topics.admin);
+        }
+
+        _client.subscribe(topics.global);
+
+        if (_state.firstConnect) {
+            uint8_t reason = Hardware::resetReason();
+            _publishLog(LOG_BOOT, &reason, 1);
+        } else _publishLog(LOG_MQTT_CONNECTED);
+        _state.firstConnect = false;
+        _checkAndReportFlashWrites();
     }
 }

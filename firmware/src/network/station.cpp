@@ -3,15 +3,18 @@
 #include "station.h"
 #include "settings.h"
 #include "hardware/board.h"
+#if defined(DEVICE_TYPE_LIGHT)
+    #include "peer.h"
+#endif
 
 namespace Wifi {
 
     #if defined(DEVICE_TYPE_LIGHT) && defined(DEVICE_HARDWARE_BK7231N)
-        /* Shorter probe window and longer sleep backoff on lights so during a WiFi
-         * outage the switch stays in cool BLE-only mode >92% of the time */
-        static constexpr uint32_t ATTEMPT_WINDOW =  10000; // 10 s per attempt
-        static constexpr uint32_t RETRY_MIN      =   5000; // 5 s initial radio-off
-        static constexpr uint32_t RETRY_MAX      = 120000; // 120 s max radio-off
+        /* Give WPA2 + DHCP enough room so normal boots never trip into sleep/BLE;
+         * cap backoff at 60 s so recovery after a router reboot is prompt */
+        static constexpr uint32_t ATTEMPT_WINDOW = 20000; // 20 s per attempt
+        static constexpr uint32_t RETRY_MIN      =  5000; // 5 s initial radio-off
+        static constexpr uint32_t RETRY_MAX      = 60000; // 60 s max radio-off
     #else
         static constexpr uint32_t ATTEMPT_WINDOW = 15000; // Time each attempt gets to join the network
         static constexpr uint32_t RETRY_MIN      =  5000; // Radio off time after the first failed attempt
@@ -86,8 +89,12 @@ namespace Wifi {
             case Phase::Asleep:
                 if (now - _state.lastTime >= _state.retryInterval) {
                     _state.retryInterval = min(_state.retryInterval * 2, RETRY_MAX);
+                    #if defined(DEVICE_TYPE_LIGHT)
+                        /* Stop BLE scanning BEFORE waking WiFi so both never contend for 2.4 GHz */
+                        Peer::stopBleForWifi();
+                    #endif
                     Hardware::Wifi::wake(Settings::config.deviceID);
-                    _attempt(now);
+                    _attempt(millis());
                 } break;
         }
     }

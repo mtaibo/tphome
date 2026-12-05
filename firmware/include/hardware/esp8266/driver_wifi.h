@@ -11,6 +11,7 @@ namespace Hardware::Wifi {
 
     /* Apply / tune modem power save once IP is up */
     void onConnected();
+    void setPowerSave(bool enable);
     void updatePowerSave();
 
     /* Turn the radio fully off, used while waiting between reconnect attempts */

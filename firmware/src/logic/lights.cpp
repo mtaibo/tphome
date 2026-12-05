@@ -12,16 +12,24 @@
 
 namespace Lights {
 
-    static constexpr uint32_t SATELLITE_RETRY_MS = 250;
+    /* Satellite press guard & authoritative state reconciliation:
+     * - Cooldown prevents rapid satellite spam from racing across WiFi DTIM windows.
+     * - Once synced with the Master, satellite sends idempotent CMD_ON / CMD_OFF
+     *   (never a second non-idempotent CMD_TOGGLE with a new seq!).
+     * - If no STATE reply arrives within SYNC_TIMEOUT_MS, request authoritative STATE_REQ. */
+    static constexpr uint32_t SATELLITE_COOLDOWN_MS     = 350;
+    static constexpr uint32_t SATELLITE_SYNC_TIMEOUT_MS = 700;
 
-    static bool _on[Settings::MAX_CHANNELS] = {};
-    static bool _peerLocked[Settings::MAX_CHANNELS] = {};
+    static bool     _on[Settings::MAX_CHANNELS]           = {};
+    static bool     _peerLocked[Settings::MAX_CHANNELS]   = {};
+    static bool     _peerSynced[Settings::MAX_CHANNELS]   = {};
+    static uint32_t _lastSatPressMs[Settings::MAX_CHANNELS] = {};
 
-    struct SatelliteRetry {
+    struct SatelliteSync {
         bool     pending = false;
         uint32_t at      = 0;
     };
-    static SatelliteRetry _retry[Settings::MAX_CHANNELS] = {};
+    static SatelliteSync _syncWait[Settings::MAX_CHANNELS] = {};
 
     static inline uint8_t channelCount() {
         return Settings::board.channels <= Settings::MAX_CHANNELS
@@ -153,8 +161,22 @@ namespace Lights {
         if (b.role == Settings::ROLE_MASTER) {
             set(ch, !_on[ch]);
         } else if (b.role == Settings::ROLE_SATELLITE && b.lightId != 0) {
-            Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
-            _retry[ch] = {true, millis() + SATELLITE_RETRY_MS};
+            const uint32_t now = millis();
+            if (_lastSatPressMs[ch] != 0 && (now - _lastSatPressMs[ch]) < SATELLITE_COOLDOWN_MS) {
+                return; // Ignore rapid satellite spam while previous command is in flight
+            }
+            _lastSatPressMs[ch] = now;
+
+            if (_peerSynced[ch]) {
+                /* Idempotent target command: safe across UDP DTIM repeats & zero double-toggles */
+                const bool target = !_on[ch];
+                _on[ch] = target;
+                _showChannelLed(ch);
+                Peer::sendCommand(b.lightId, target ? Peer::FrameType::CMD_ON : Peer::FrameType::CMD_OFF);
+            } else {
+                Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
+            }
+            _syncWait[ch] = {true, now + SATELLITE_SYNC_TIMEOUT_MS};
         }
     }
 
@@ -193,7 +215,8 @@ namespace Lights {
             auto& b = Settings::prefs.ch[ch];
             if (b.role != Settings::ROLE_SATELLITE || b.lightId != lightId) continue;
 
-            _retry[ch].pending = false;
+            _syncWait[ch].pending = false;
+            _peerSynced[ch] = true;
             _on[ch] = on;
             _peerLocked[ch] = locked;
             _showChannelLed(ch);
@@ -203,11 +226,12 @@ namespace Lights {
     void update() {
         const uint32_t now = millis();
         for (uint8_t ch = 0; ch < channelCount(); ++ch) {
-            if (_retry[ch].pending && static_cast<int32_t>(now - _retry[ch].at) >= 0) {
-                _retry[ch].pending = false;
+            if (_syncWait[ch].pending && static_cast<int32_t>(now - _syncWait[ch].at) >= 0) {
+                _syncWait[ch].pending = false;
                 const auto& b = Settings::prefs.ch[ch];
                 if (b.role == Settings::ROLE_SATELLITE && b.lightId != 0 && !isLocked(ch)) {
-                    Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
+                    /* Reconcile with Master's authoritative state instead of re-toggling */
+                    Peer::requestState(b.lightId);
                 }
             }
         }

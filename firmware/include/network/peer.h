@@ -36,6 +36,7 @@ namespace Peer {
 
     void setup();
     void update();
+    void stopBleForWifi();
     void pauseForOta();
     void resumeAfterOta();
 

@@ -6,6 +6,9 @@
 #include "mqtt.h"
 #include "diagnostics.h"
 #include "hardware/board.h"
+#if defined(DEVICE_TYPE_LIGHT)
+    #include "peer.h"
+#endif
 
 #if defined(DEVICE_HARDWARE_ESP8266)
     #include <Preferences.h> // Lib to save information on flash memory
@@ -64,11 +67,14 @@ namespace Settings {
             Hardware::relaysOff(); // Never leave a motor running through the wait below
         #endif
         Leds::off();
-        /* Let any final MQTT ack/info flush, then turn off the radio before waiting */
+        /* Let any final MQTT ack/info flush, then turn off the radios before rebooting */
         delay(100);
         Mqtt::drop();
+        #if defined(DEVICE_TYPE_LIGHT)
+            Peer::pauseForOta();
+        #endif
         Hardware::Wifi::sleep();
-        for (uint8_t i = 0; i < 29; ++i) {
+        for (uint8_t i = 0; i < 10; ++i) {
             Hardware::feedWatchdog();
             delay(100);
         }

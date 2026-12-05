@@ -10,7 +10,9 @@
 
 #if defined(DEVICE_TYPE_LIGHT)
     #include "peer.h"
+    #include "lights.h"
 #endif
+#include "hardware/board.h"
 
 namespace Network {
 
@@ -43,7 +45,9 @@ namespace Network {
         Wifi::update();
 
         if (Wifi::isConnected()) {
+            if (!hadWifi) Mqtt::resetBackoff();
             Mqtt::update(busy);
+            Hardware::Wifi::setPowerSave(Mqtt::isConnected());
             if (Mqtt::isConnected()) {
                 /* Re-sync TPCloud immediately when MQTT comes back after an outage */
                 if (!hadMqtt) Commands::publishState();
@@ -99,7 +103,16 @@ namespace Network {
                 const int8_t online = isConnected() ? 1 : 0;
                 if (online != shownNormal) {
                     shownNormal = online;
-                    Leds::set(netLed, online ? Leds::OFF : Leds::ON);
+                    if (online) {
+                        bool shared = false;
+                        for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
+                            if (Settings::board.led[ch] == netLed) shared = true;
+                        }
+                        if (shared) Lights::showState();
+                        else Leds::set(netLed, Leds::OFF);
+                    } else {
+                        Leds::set(netLed, Leds::ON);
+                    }
                 }
             }
 

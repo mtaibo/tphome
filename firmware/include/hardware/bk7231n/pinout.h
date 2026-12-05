@@ -19,7 +19,7 @@ namespace Pins {
 
     enum BoardPreset : uint8_t {
         PRESET_BSEED_1G = 0,
-        PRESET_BSEED_2G = 1, // Placeholder until first 2G factory dump confirms pins
+        PRESET_BSEED_2G = 1,
     };
 
     struct __attribute__((__packed__)) BoardPins {
@@ -34,7 +34,7 @@ namespace Pins {
 
     static_assert(sizeof(BoardPins) == 10, "BoardPins must be 10 bytes");
 
-    /* Verified 2026-12-04 from Bseed 1G factory firmware (user_param_key) */
+    /* Verified 2026-12-04 from Bseed 1G factory firmware (MV-EU-LN-T1S-C, user_param_key) */
     inline constexpr BoardPins bseed1G() {
         return {
             1,                   // channels
@@ -44,6 +44,20 @@ namespace Pins {
             {8,  NO_PIN},        // btn       (P8, unused)
             {20, NO_PIN},        // led       (P20, unused)
             {24, NO_PIN}         // relay     (P24, unused)
+        };
+    }
+
+    /* Verified 2026-12-04/05 from Bseed 2G factory firmware (MV-EU-LN-T2S-C) & bench test:
+     * P24 drives ch0 LED in hardware with Relay 1; P7 is dedicated network LED only */
+    inline constexpr BoardPins bseed2G() {
+        return {
+            2,                   // channels
+            7,                   // ledNet    (P7, network status LED only)
+            9,                   // backlight (P9, active low)
+            23,                  // zeroCross (P23)
+            {6,  10},            // btn       (P6 = KEY1, P10 = KEY3 / shared with RX1)
+            {NO_PIN, 22},        // led       (ch0 LED driven by P24/RL1 in HW, P22 = LED2)
+            {24, 20}             // relay     (P24 = RL1, P20 = RL2)
         };
     }
 

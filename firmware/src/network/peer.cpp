@@ -15,6 +15,8 @@
 
 extern "C" {
     #include "ble_api_5_x.h"
+    #include <lwip/netif.h>
+    #include <lwip/igmp.h>
 }
 
 namespace Peer {
@@ -22,7 +24,7 @@ namespace Peer {
     static constexpr uint16_t COMPANY_ID    = 0xFFFF;
     static constexpr uint8_t  MAGIC_VER     = 0xA1;
     static constexpr uint16_t UDP_PORT      = 47832;
-    static constexpr uint32_t UDP_REPEAT_MS = 320; // Lands in a separate 300 ms DTIM wake window
+    static constexpr uint32_t UDP_REPEAT_MS = 180; // Lands across a 300 ms DTIM wake boundary
     static const IPAddress    MCAST_IP(239, 255, 72, 1);
 
     /* ---------- Compact SipHash-2-4 (32-bit truncated MAC) ---------- */
@@ -169,14 +171,34 @@ namespace Peer {
         ADV_RUNNING,
     };
 
-    static volatile BleState _bleState   = BleState::OFF;
-    static volatile bool     _bleCmdBusy = false;
+    static constexpr uint32_t BLE_CMD_TIMEOUT_MS = 1000;
+
+    static volatile BleState _bleState    = BleState::OFF;
+    static volatile bool     _bleCmdBusy  = false;
+    static uint32_t          _bleCmdSince = 0;
     static uint8_t  _scanActv   = 0xFF;
     static uint8_t  _advActv    = 0xFF;
     static bool     _advCreated = false;
     static bool     _bleWanted  = false;
     static bool     _otaPaused  = false;
     static uint32_t _advStopAt  = 0;
+
+    static inline void startBleCmd() {
+        _bleCmdBusy  = true;
+        _bleCmdSince = millis();
+    }
+
+    static bool hasBoundPeers() {
+        if (strlen(Settings::config.deviceID) < 5) return false;
+        const uint8_t n = Settings::board.channels <= Settings::MAX_CHANNELS
+            ? Settings::board.channels : Settings::MAX_CHANNELS;
+        for (uint8_t i = 0; i < n; ++i) {
+            if (Settings::prefs.ch[i].role != Settings::ROLE_OFF && Settings::prefs.ch[i].lightId != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     static PeerFrame _advFrame = {};
     static uint8_t   _advRaw[MAX_ADV_DATA_LEN] = {};
@@ -253,6 +275,14 @@ namespace Peer {
     }
 
     static void enqueueTx(const PeerFrame& f, uint8_t repeats) {
+        /* Replace any older pending repeat for the same lightId so stale commands
+         * never fire after a newer press */
+        for (uint8_t i = 0; i < TX_CAP; ++i) {
+            if (_txQueue[i].remaining > 0 && _txQueue[i].frame.lightId == f.lightId) {
+                _txQueue[i] = {f, repeats, millis()};
+                return;
+            }
+        }
         for (uint8_t i = 0; i < TX_CAP; ++i) {
             if (_txQueue[i].remaining == 0) {
                 _txQueue[i] = {f, repeats, millis()};
@@ -340,6 +370,17 @@ namespace Peer {
 
     /* ---------- Transport pumps (called from loop()) ---------- */
 
+    /* Beken BDK ethernetif.c omits NETIF_FLAG_IGMP, making LwIPUDP::beginMulticast fail
+     * with ERR_VAL unless IGMP is enabled on the active netif (same fix as LibreTiny mDNS) */
+    static void enableIgmp() {
+        for (struct netif* n = netif_list; n != nullptr; n = n->next) {
+            if (netif_is_up(n) && (n->flags & NETIF_FLAG_IGMP) == 0) {
+                n->flags |= NETIF_FLAG_IGMP;
+                igmp_start(n);
+            }
+        }
+    }
+
     static void sendUdpPacket(const PeerFrame& f) {
         /* Unicast to cached Master IP if known (most reliable with AP DTIM buffering) */
         const FrameType t = static_cast<FrameType>(f.type);
@@ -351,7 +392,14 @@ namespace Peer {
                 _udp.endPacket();
             }
         }
-        /* Always send multicast too so newly booted peers / all satellites hear it */
+        /* Subnet broadcast (works even on routers that drop WiFi-to-WiFi multicast) */
+        const IPAddress bcast = WiFi.broadcastIP();
+        if (bcast[0] != 0) {
+            _udp.beginPacket(bcast, UDP_PORT);
+            _udp.write(reinterpret_cast<const uint8_t*>(&f), sizeof(PeerFrame));
+            _udp.endPacket();
+        }
+        /* Also send multicast */
         _udp.beginPacket(MCAST_IP, UDP_PORT);
         _udp.write(reinterpret_cast<const uint8_t*>(&f), sizeof(PeerFrame));
         _udp.endPacket();
@@ -380,6 +428,7 @@ namespace Peer {
                     handleFrame(f, false, &remote);
                 }
             }
+            _udp.flush(); // Clear LwIPUDP rx_buffer even if a stray packet had another size
         }
 
         /* Flush queued UDP sends + DTIM repeats */
@@ -394,13 +443,16 @@ namespace Peer {
     }
 
     static void pumpBle() {
-        if (_bleCmdBusy) return;
-
         const uint32_t now = millis();
+        if (_bleCmdBusy) {
+            /* Guard against a lost Beken async BLE callback wedging the state machine */
+            if (now - _bleCmdSince < BLE_CMD_TIMEOUT_MS) return;
+            _bleCmdBusy = false;
+        }
 
         if (_bleState == BleState::ADV_RUNNING) {
             if (static_cast<int32_t>(now - _advStopAt) >= 0) {
-                _bleCmdBusy = true;
+                startBleCmd();
                 if (bk_ble_stop_advertising(_advActv, bleCmdCb) == ERR_SUCCESS) {
                     _bleState = _bleWanted ? BleState::SCANNING : BleState::OFF;
                 } else {
@@ -413,13 +465,17 @@ namespace Peer {
 
         if (!_bleWanted) {
             if (_bleState == BleState::SCANNING && _scanActv != 0xFF) {
-                _bleCmdBusy = true;
+                startBleCmd();
                 if (bk_ble_scan_stop(_scanActv, bleCmdCb) == ERR_SUCCESS) {
                     _bleState = BleState::OFF;
                     _scanActv = 0xFF;
                 } else {
                     _bleCmdBusy = false;
+                    _bleState = BleState::OFF;
+                    _scanActv = 0xFF;
                 }
+            } else if (_bleState == BleState::ADV_CREATING || _bleState == BleState::ADV_DATA_SETTING) {
+                _bleState = (_scanActv != 0xFF) ? BleState::SCANNING : BleState::OFF;
             }
             return;
         }
@@ -433,7 +489,7 @@ namespace Peer {
                 scan.channel_map = 0x07; // Channels 37, 38, 39
                 scan.interval    = 96;   // 60 ms (0.625 ms units)
                 scan.window      = 72;   // 45 ms (leaves 15 ms slots for adv bursts)
-                _bleCmdBusy = true;
+                startBleCmd();
                 if (bk_ble_scan_start(_scanActv, &scan, bleCmdCb) == ERR_SUCCESS) {
                     _bleState = BleState::SCANNING;
                 } else {
@@ -451,7 +507,7 @@ namespace Peer {
             if (!_advCreated) {
                 _advActv = app_ble_get_idle_actv_idx_handle();
                 if (_advActv == 0xFF) return;
-                _bleCmdBusy = true;
+                startBleCmd();
                 /* 20 ms adv interval (32 * 0.625 ms) across all 3 primary channels */
                 if (bk_ble_create_advertising(_advActv, 0x07, 32, 32, bleCmdCb) == ERR_SUCCESS) {
                     _advCreated = true;
@@ -470,7 +526,7 @@ namespace Peer {
             _advRaw[4] = 0xFF;
             memcpy(&_advRaw[5], &_advFrame, sizeof(PeerFrame));
 
-            _bleCmdBusy = true;
+            startBleCmd();
             if (bk_ble_set_adv_data(_advActv, _advRaw, 5 + sizeof(PeerFrame), bleCmdCb) == ERR_SUCCESS) {
                 _bleState = BleState::ADV_DATA_SETTING;
             } else {
@@ -481,7 +537,7 @@ namespace Peer {
         }
 
         if (_bleState == BleState::ADV_DATA_SETTING) {
-            _bleCmdBusy = true;
+            startBleCmd();
             /* duration=18 -> 180 ms hardware burst */
             if (bk_ble_start_advertising(_advActv, 18, bleCmdCb) == ERR_SUCCESS) {
                 _advStopAt = now + 200;
@@ -504,18 +560,24 @@ namespace Peer {
         ble_set_notice_cb(bleNoticeCb);
     }
 
+    void stopBleForWifi() {
+        _bleWanted = false;
+        /* Stop any running adv/scan synchronously before WiFi.begin() touches the 2.4 GHz radio */
+        for (uint8_t i = 0; i < 25 && (_bleState != BleState::OFF || _bleCmdBusy); ++i) {
+            if (_bleState == BleState::ADV_RUNNING) _advStopAt = millis();
+            pumpBle();
+            Hardware::feedWatchdog();
+            delay(10);
+        }
+    }
+
     void pauseForOta() {
         _otaPaused = true;
-        _bleWanted = false;
         if (_udpActive) {
             _udp.stop();
             _udpActive = false;
         }
-        /* Give the BLE controller a short moment to stop scanning cleanly */
-        for (uint8_t i = 0; i < 15 && _bleState != BleState::OFF; ++i) {
-            pumpBle();
-            delay(10);
-        }
+        stopBleForWifi();
     }
 
     void resumeAfterOta() {
@@ -541,7 +603,8 @@ namespace Peer {
         if (Wifi::isConnected()) {
             _bleWanted = false;
             if (!_udpActive) {
-                _udpActive = _udp.beginMulticast(MCAST_IP, UDP_PORT);
+                enableIgmp();
+                _udpActive = _udp.beginMulticast(MCAST_IP, UDP_PORT) || _udp.begin(UDP_PORT);
             }
             if (_udpActive) pumpUdp();
         } else {
@@ -549,8 +612,8 @@ namespace Peer {
                 _udp.stop();
                 _udpActive = false;
             }
-            /* Only run BLE while WiFi radio is asleep (WIFI_OFF) so both radios never clash */
-            _bleWanted = Wifi::isAsleep();
+            /* Only run BLE while WiFi radio is asleep (WIFI_OFF) and switch has bound lights */
+            _bleWanted = Wifi::isAsleep() && hasBoundPeers();
         }
 
         pumpBle();
@@ -604,6 +667,7 @@ namespace Peer {
 namespace Peer {
     void setup() {}
     void update() {}
+    void stopBleForWifi() {}
     void pauseForOta() {}
     void resumeAfterOta() {}
     bool isReady() { return false; }

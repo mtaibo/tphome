@@ -54,6 +54,8 @@ namespace Hardware::Wifi {
         WiFi.setSleepMode(WIFI_MODEM_SLEEP, LISTEN_INTERVAL);
     }
 
+    void setPowerSave(bool) {}
+
     void updatePowerSave() {}
 
     void sleep() {

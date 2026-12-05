@@ -368,8 +368,8 @@ namespace Commands {
                             publishInfo();
                             Settings::reboot();
                         }
-                    } else if (dataLen == 1 && data[0] == Pins::PRESET_BSEED_1G) {
-                        Settings::board = Pins::bseed1G();
+                    } else if (dataLen == 1 && (data[0] == Pins::PRESET_BSEED_1G || data[0] == Pins::PRESET_BSEED_2G)) {
+                        Settings::board = (data[0] == Pins::PRESET_BSEED_2G) ? Pins::bseed2G() : Pins::bseed1G();
                         Settings::saveBoard();
                         publishInfo();
                         Settings::reboot();
