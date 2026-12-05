@@ -7,6 +7,7 @@ from typing import Optional, Union
 from auth import require_admin
 from lock import CMD_SET_LOCK, MIN_FIRMWARE, supports_lock, is_locked, ensure_unlocked
 import lights as lights_mod
+import json
 import struct
 import mqtt
 import update
@@ -83,9 +84,12 @@ def set_prefs(
                 light.power_on = prefs.power_on
                 session.add(light)
             session.commit()
-            if dev.channels > 1 or ch.channel > 0:
-                payload = bytes([ch.channel]) + lights_mod.pack_channel_binding(ch)
-                _cmd(dev.id, CMD_SET_CHANNEL, payload)
+            mqtt.mark_config_dirty(dev.id)
+            if dev.channels > 1 or ch.channel > 0 or dev.id.startswith("S"):
+                channels = lights_mod.get_switch_channels(dev.id, session)
+                active = [c for c in channels if c.channel < dev.channels]
+                payload = lights_mod.pack_prefs(active)
+                _cmd(dev.id, CMD_SET_PREFS, payload)
             else:
                 payload = bytes([prefs.power_on])
                 _cmd(dev.id, CMD_SET_PREFS, payload)
@@ -136,30 +140,37 @@ def set_pins(id: str, data: PinsPayload, session: Session = Depends(get_session)
         if data.preset not in (lights_mod.PRESET_BSEED_1G, lights_mod.PRESET_BSEED_2G):
             raise HTTPException(status_code=422, detail="Unknown board preset")
         dev.channels = 2 if data.preset == lights_mod.PRESET_BSEED_2G else 1
+        dev.board_preset = data.preset
+        dev.pins_json = None
         session.add(dev)
         session.commit()
         lights_mod.ensure_switch_channels(dev, session)
+        mqtt.mark_config_dirty(dev.id)
         _cmd(dev.id, CMD_SET_PINS, bytes([data.preset]))
-        return {"sent": "SET_PINS", "device": dev.id, "preset": data.preset}
+        return {"sent": "SET_PINS", "device": dev.id, "preset": data.preset, "config_synced": False}
 
     if data.channels not in (1, 2):
         raise HTTPException(status_code=422, detail="channels must be 1 or 2")
 
-    payload = lights_mod.pack_board_pins(
-        channels=data.channels,
-        led_net=data.led_net,
-        backlight=data.backlight,
-        zero_cross=data.zero_cross,
-        btn=data.btn,
-        led=data.led,
-        relay=data.relay,
-    )
+    pins_dict = {
+        "channels":   data.channels,
+        "led_net":    data.led_net,
+        "backlight":  data.backlight,
+        "zero_cross": data.zero_cross,
+        "btn":        list(data.btn[:2]),
+        "led":        list(data.led[:2]),
+        "relay":      list(data.relay[:2]),
+    }
+    payload = lights_mod.pack_board_pins(**pins_dict)
     dev.channels = data.channels
+    dev.board_preset = None
+    dev.pins_json = json.dumps(pins_dict)
     session.add(dev)
     session.commit()
     lights_mod.ensure_switch_channels(dev, session)
+    mqtt.mark_config_dirty(dev.id)
     _cmd(dev.id, CMD_SET_PINS, payload)
-    return {"sent": "SET_PINS", "device": dev.id, "channels": data.channels}
+    return {"sent": "SET_PINS", "device": dev.id, "channels": data.channels, "config_synced": False}
 
 
 @router.post("/admin/{id}/ota", dependencies=[Depends(require_admin)])

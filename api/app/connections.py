@@ -1,8 +1,12 @@
 from fastapi.websockets import WebSocket, WebSocketDisconnect
-from fastapi import APIRouter 
+from fastapi import APIRouter
 from typing import List
+import asyncio
 
 router = APIRouter(tags=["WebSocket"])
+
+WS_IDLE_PING_SECONDS = 45.0
+
 
 class ConnectionManager:
 
@@ -19,20 +23,29 @@ class ConnectionManager:
 
     async def broadcast(self, message: dict):
         for connection in self.active[:]:
-            try: await connection.send_json(message)
-            except Exception: self.disconnect(connection)
+            try:
+                await connection.send_json(message)
+            except Exception:
+                self.disconnect(connection)
+
 
 manager = ConnectionManager()
 
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-
     await manager.connect(websocket)
 
     try:
         while True:
-            await websocket.receive_text()
+            try:
+                text = await asyncio.wait_for(websocket.receive_text(), timeout=WS_IDLE_PING_SECONDS)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"event": "ping", "data": {}})
+                continue
 
-    except WebSocketDisconnect:
+            if text == "ping":
+                await websocket.send_json({"event": "pong", "data": {}})
+
+    except (WebSocketDisconnect, Exception):
         manager.disconnect(websocket)

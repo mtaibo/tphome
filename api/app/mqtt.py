@@ -1,12 +1,13 @@
 from sqlmodel import Session, select
 from db.database import engine
-from db.models import Device, Blind, Light, SwitchChannel, Config, DeviceLog, PendingDevice
+from db.models import Device, Blind, Light, SwitchChannel, Config, DeviceLog, PendingDevice, Scene
 from connections import manager
 
 import paho.mqtt.client as mqtt
 import update
 import lock
 import lights as lights_mod
+import scenes as scenes_mod
 import threading
 import asyncio
 import struct
@@ -16,12 +17,35 @@ import os
 BROKER_HOST = os.getenv("MQTT_BROKER", "mqtt-broker")
 BROKER_PORT = int(os.getenv("MQTT_PORT", 1883))
 CMD_PING = 0xC3  # the same ping as routers/commands.py, on the command topic tp/<id>/c
+CMD_STATE = 0xC4
 CMD_RESET_MEM = 0xA2
+CMD_GET_INFO = 0xA3
+EVT_SCENE = 0x01
 _UNKNOWN_RESET_COOLDOWN = 15.0  # seconds between auto-resets for the same unregistered ID
+_PINS_SYNC_COOLDOWN = 15.0      # seconds between SET_PINS reboots for the same switch
+_INFO_REQ_COOLDOWN = 5.0        # seconds between unsolicited GET_INFO reconciliation requests
 _last_unknown_reset: dict[str, float] = {}
+_last_pins_sync: dict[str, float] = {}
+_last_info_req: dict[str, float] = {}
+_config_synced: dict[str, bool] = {}
 
 client = mqtt.Client()
 _loop: asyncio.AbstractEventLoop = None
+
+
+def is_config_synced(device_id: str) -> bool:
+    return bool(_config_synced.get(device_id, False))
+
+
+def _set_config_synced(device_id: str, synced: bool):
+    prev = _config_synced.get(device_id)
+    _config_synced[device_id] = synced
+    if prev != synced:
+        _push("device_sync", {"id": device_id, "config_synced": synced})
+
+
+def mark_config_dirty(device_id: str):
+    _set_config_synced(device_id, False)
 
 
 def _push(event: str, data: dict):
@@ -37,8 +61,10 @@ def _push(event: str, data: dict):
 
 # Light info v1: id (3) + version (3) + MAC (2) + power_on0 (1) + locked (1) = 10 B
 # Light info v2: v1 (10) + channels (1) + ChannelBinding[2] (12) = 23 B
+# Light info v3: v2 (23) + BoardPins (10) + sceneId[2] (2) = 35 B
 LIGHT_INFO_LEN    = 10
 LIGHT_INFO_V2_LEN = 23
+LIGHT_INFO_V3_LEN = 35
 
 
 def _decode_state_msg(payload: bytes, device_id: str = "") -> tuple[str, str]:
@@ -83,10 +109,17 @@ def _decode_log_msg(payload: bytes) -> tuple[str, str]:
     return f"LOG_0x{code:02X}", ""
 
 
+def _decode_event_msg(payload: bytes) -> tuple[str, str]:
+    if len(payload) >= 3 and payload[0] == EVT_SCENE:
+        return "SCENE", f"ch{payload[1]} -> scene #{payload[2]}"
+    return "EVENT", payload.hex().upper()
+
+
 def _decode_incoming(topic_parts: list, payload: bytes) -> tuple[str, str]:
     suffix = topic_parts[2] if len(topic_parts) > 2 else ""
     if suffix == "s": return _decode_state_msg(payload, topic_parts[1] if len(topic_parts) > 1 else "")
     if suffix == "l": return _decode_log_msg(payload)
+    if suffix == "e": return _decode_event_msg(payload)
     return suffix.upper(), ""
 
 
@@ -110,11 +143,16 @@ def _decode_outgoing(topic: str, payload: bytes) -> tuple[str, str]:
         names = {
             0xA0: "OTA", 0xA1: "REBOOT", 0xA2: "RESET_MEM",
             0xA3: "GET_INFO", 0xA4: "SET_POS", 0xA5: "SET_PREFS", 0xA6: "SET_LOCK",
-            0xA7: "SET_CHANNEL", 0xA8: "SET_PINS",
+            0xA7: "SET_CHANNEL", 0xA8: "SET_PINS", 0xA9: "SET_SCENES",
         }
         detail = ""
         if cmd == 0xA0 and len(payload) >= 4:
             detail = f"v{payload[1]}.{payload[2]}.{payload[3]}"
+        elif cmd == 0xA5 and len(parts) > 1 and lights_mod.is_light_switch(parts[1]):
+            if len(payload) == 13:
+                detail = "2ch prefs"
+            elif len(payload) == 2:
+                detail = f"power_on={payload[1]}"
         elif cmd == 0xA6 and len(payload) >= 2:
             action = "lock" if payload[1] else "unlock"
             detail = f"{action} ch{payload[2]}" if len(payload) >= 3 else action
@@ -125,6 +163,8 @@ def _decode_outgoing(topic: str, payload: bytes) -> tuple[str, str]:
             detail = f"ch{payload[1]} -> {b['light_id'] or 'none'} role={b['role']}"
         elif cmd == 0xA8:
             detail = f"preset={payload[1]}" if len(payload) == 2 else f"{len(payload)-1}B"
+        elif cmd == 0xA9 and len(payload) >= 3:
+            detail = f"ch0=#{payload[1]} ch1=#{payload[2]}"
         return names.get(cmd, f"ADMIN_0x{cmd:02X}"), detail
     return suffix.upper(), ""
 
@@ -174,11 +214,14 @@ def _ping_known_devices():
     """A switch tells the API it's back with its BOOT/MQTT_CONNECTED log. If it reconnected to
     the broker before the API subscribed (a restart of either, a deploy), that log reached nobody
     and it looked offline until its next message, or was marked offline by a retained LWT. So on
-    every connection each known switch is asked; the ones that answer are online again."""
+    every connection each known switch is asked; light switches also report state and info."""
     with Session(engine) as session:
         ids = [device.id for device in session.exec(select(Device)).all()]
     for device_id in ids:
         publish(f"tp/{device_id}/c", bytes([CMD_PING]))
+        if lights_mod.is_light_switch(device_id):
+            publish(f"tp/{device_id}/c", bytes([CMD_STATE]))
+            publish(f"tp/{device_id}/a", bytes([CMD_GET_INFO]))
     if ids:
         print(f"[MQTT] Pinged {len(ids)} known devices")
 
@@ -208,22 +251,29 @@ def on_message(client, userdata, message):
     if topic[0] in ("tp", "def") and _is_unconfigured(device_id):
         _register_pending(device_id)
 
-    # Log incoming state and chip-log messages (skip echoed commands/admin)
-    if topic[0] in ("tp", "def") and device_id != "a" and topic[2] in ("s", "l"):
+    # Log incoming state, chip-log and event messages (skip echoed commands/admin)
+    if topic[0] in ("tp", "def") and device_id != "a" and topic[2] in ("s", "l", "e"):
         label, detail = _decode_incoming(topic, payload)
         _log_message(device_id, "rx", message.topic, payload, label, detail)
 
     # Auto-wipe any switch that still holds a configured ID removed from the web while offline
     is_lwt = topic[2] == "s" and len(payload) > 0 and payload[0] == 0xFF
-    if topic[0] == "tp" and topic[2] in ("s", "l") and not is_lwt:
+    if topic[0] == "tp" and topic[2] in ("s", "l", "e") and not is_lwt:
         if _reset_if_unregistered(device_id):
             return
+
+    # Scene / button events from light switches: tp/{ID}/e -> [0x01, ch, sceneId]
+    if topic[0] == "tp" and topic[2] == "e":
+        if len(payload) >= 3 and payload[0] == EVT_SCENE:
+            _update_online(device_id, online=True)
+            _handle_scene_event(device_id, payload[1], payload[2])
+        return
 
     # BOOT or MQTT_CONNECTED log — the device just (re)connected, after its LWT if there was one
     if topic[0] == "tp" and topic[2] == "l" and payload[:1] in (b"\x01", b"\x20"):
         _update_online(device_id, online=True)
         _broadcast_online(device_id, online=True)
-        _resend_lock(device_id)
+        _reconcile_on_connect(device_id)
         return
 
     if topic[2] != "s": return  # Stop here for /l and other non-state topics
@@ -261,7 +311,7 @@ def on_message(client, userdata, message):
         _update_light_switch_state(device_id, states, channels_reported)
         return
 
-    # Light switch info: v1 (10 bytes) or v2 (23 bytes)
+    # Light switch info: v1 (10 bytes), v2 (23 bytes) or v3 (35 bytes)
     if lights_mod.is_light_switch(device_id) and len(payload) >= LIGHT_INFO_LEN:
         try:
             unpacked = struct.unpack("<BBB3s2sBB", payload[:LIGHT_INFO_LEN])
@@ -277,13 +327,30 @@ def on_message(client, userdata, message):
             "prefs":  {"power_on": unpacked[5]},
             "locked": unpacked[6] == 1,
         }
+        raw_prefs: bytes | None = None
+        raw_pins: bytes | None = None
+        raw_scenes: bytes | None = None
+        reported_channels: int | None = None
         if len(payload) >= LIGHT_INFO_V2_LEN:
-            info["channels"] = payload[10]
+            reported_channels = payload[10]
+            raw_prefs = payload[11:23]
             info["bindings"] = [
                 lights_mod.unpack_channel_binding(payload[11:17]),
                 lights_mod.unpack_channel_binding(payload[17:23]),
             ]
-        _update_device_info(device_id, info)
+        if len(payload) >= LIGHT_INFO_V3_LEN:
+            raw_pins = payload[23:33]
+            raw_scenes = payload[33:35]
+            info["board_pins"] = lights_mod.unpack_board_pins(raw_pins)
+            info["scenes"] = [raw_scenes[0], raw_scenes[1]]
+        _update_device_info(
+            device_id,
+            info,
+            reported_channels=reported_channels,
+            raw_prefs=raw_prefs,
+            raw_pins=raw_pins,
+            raw_scenes=raw_scenes,
+        )
         _push("device_info", info)
         return
 
@@ -405,6 +472,7 @@ def _update_state(id: str, position: int, motor_state: int):
 def _update_light_switch_state(switch_id: str, states: list[tuple[int, bool, bool | None]], channels_reported: int | None):
     from datetime import datetime
     pushed_lights: list[tuple[str, bool]] = []
+    request_info = False
     with Session(engine) as session:
         device = session.get(Device, switch_id)
         if not device:
@@ -413,8 +481,10 @@ def _update_light_switch_state(switch_id: str, states: list[tuple[int, bool, boo
 
         device.online = True
         device.last_seen = datetime.now()
+        # DB is the single source of truth for device.channels: never overwrite it from chip reports.
+        # If the chip reports a different channel count, ask for DEVICE_INFO so reconciliation fixes it.
         if channels_reported and channels_reported in (1, 2) and device.channels != channels_reported:
-            device.channels = channels_reported
+            request_info = True
         session.add(device)
 
         channels = {c.channel: c for c in lights_mod.get_switch_channels(switch_id, session)}
@@ -435,11 +505,37 @@ def _update_light_switch_state(switch_id: str, states: list[tuple[int, bool, boo
 
         session.commit()
 
+    if request_info:
+        mark_config_dirty(switch_id)
+        now = time.monotonic()
+        if now - _last_info_req.get(switch_id, 0.0) >= _INFO_REQ_COOLDOWN:
+            _last_info_req[switch_id] = now
+            publish(f"tp/{switch_id}/a", bytes([CMD_GET_INFO]))
+
     for light_id, is_on in pushed_lights:
         _push("device_state", {"id": light_id, "state": {"on": is_on}})
     _push("switch_state", {
         "id": switch_id,
         "channels": [{"channel": idx, "on": on} for idx, on, _ in states],
+    })
+
+
+def _handle_scene_event(switch_id: str, channel: int, scene_id: int):
+    if not (1 <= scene_id <= 255):
+        return
+    with Session(engine) as session:
+        scene = session.get(Scene, scene_id)
+        if not scene:
+            print(f"[MQTT] Switch {switch_id} ch{channel} triggered unknown scene #{scene_id}")
+            return
+        scene_name = scene.name
+        result = scenes_mod.execute_scene(scene, session, publish)
+    print(f"[MQTT] Scene #{scene_id} ({scene_name}) triggered by {switch_id} ch{channel}: {result}")
+    _push("scene_triggered", {
+        "scene_id":  scene_id,
+        "name":      scene_name,
+        "switch_id": switch_id,
+        "channel":   channel,
     })
 
 
@@ -453,9 +549,17 @@ def _reconcile_lock(device_id: str, expected_locked: bool, info: dict):
         push_lock(device_id, expected_locked, confirmed=True)
 
 
-def _update_device_info(device_id: str, info: dict):
+def _update_device_info(
+    device_id: str,
+    info: dict,
+    reported_channels: int | None = None,
+    raw_prefs: bytes | None = None,
+    raw_pins: bytes | None = None,
+    raw_scenes: bytes | None = None,
+):
     pending_publishes: list[tuple[str, bytes]] = []
     confirm_lock: tuple[str, bool] | None = None
+    config_synced: bool | None = None
 
     with Session(engine) as session:
         device = session.exec(select(Device).where(Device.id == device_id)).first()
@@ -499,53 +603,60 @@ def _update_device_info(device_id: str, info: dict):
                 session.add(blind)
 
         elif lights_mod.is_light_switch(device.id):
-            if "channels" in info and info["channels"] in (1, 2):
-                device.channels = info["channels"]
+            # DB is authoritative: never overwrite device.channels from chip reports.
+            info["channels"] = device.channels
 
-            db_channels = {c.channel: c for c in lights_mod.get_switch_channels(device_id, session)}
-            reported_bindings = info.get("bindings")
+            db_channels_list = lights_mod.ensure_switch_channels(device, session)
+            active_channels = [c for c in db_channels_list if c.channel < device.channels]
 
-            if reported_bindings:
-                # Reconcile every channel binding: DB is the source of truth
-                for idx, rep in enumerate(reported_bindings[:device.channels]):
-                    db_ch = db_channels.get(idx)
-                    if not db_ch:
-                        db_ch = SwitchChannel(
-                            switch_id=device_id,
-                            channel=idx,
-                            light_id=rep["light_id"],
-                            role=rep["role"],
-                            relay_idx=rep["relay_idx"],
-                            power_on=rep["power_on"],
-                            locked=rep["locked"],
-                        )
-                        session.add(db_ch)
-                        db_channels[idx] = db_ch
+            # 1. BoardPins reconciliation (highest priority because SET_PINS reboots the chip)
+            expected_pins = lights_mod.board_pins_for_device(device)
+            pins_mismatch = (
+                (raw_pins is not None and raw_pins != expected_pins)
+                or (raw_pins is None and reported_channels is not None and reported_channels != device.channels)
+            )
+            if pins_mismatch:
+                config_synced = False
+                now = time.monotonic()
+                if now - _last_pins_sync.get(device_id, 0.0) >= _PINS_SYNC_COOLDOWN:
+                    _last_pins_sync[device_id] = now
+                    preset = lights_mod.preset_for_device(device)
+                    if preset is not None:
+                        pending_publishes.append((f"tp/{device_id}/a", bytes([lights_mod.CMD_SET_PINS, preset])))
                     else:
-                        mismatch = (
-                            db_ch.light_id != rep["light_id"]
-                            or db_ch.role != rep["role"]
-                            or db_ch.relay_idx != rep["relay_idx"]
-                            or db_ch.power_on != rep["power_on"]
-                            or db_ch.locked != rep["locked"]
-                        )
-                        if mismatch:
-                            pending_publishes.append((
-                                f"tp/{device_id}/a",
-                                bytes([lights_mod.CMD_SET_CHANNEL, idx]) + lights_mod.pack_channel_binding(db_ch),
-                            ))
+                        pending_publishes.append((f"tp/{device_id}/a", bytes([lights_mod.CMD_SET_PINS]) + expected_pins))
+            else:
+                # 2. Channel bindings reconciliation (atomic 12-byte SET_PREFS)
+                if raw_prefs is not None:
+                    expected_prefs = lights_mod.pack_prefs(active_channels)
+                    if raw_prefs != expected_prefs:
+                        pending_publishes.append((f"tp/{device_id}/a", bytes([lights_mod.CMD_SET_PREFS]) + expected_prefs))
 
-            # Keep legacy Light row synced for single-channel / legacy L* devices
-            if device.id.startswith("L"):
-                light = session.get(Light, device_id)
-                if light:
-                    light.power_on = info["prefs"]["power_on"]
-                    session.add(light)
-                    if "locked" in info:
-                        if info["locked"] != light.locked:
-                            pending_publishes.append((f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if light.locked else 0])))
-                        else:
-                            confirm_lock = (device_id, light.locked)
+                # 3. Scenes reconciliation (atomic 2-byte SET_SCENES, v2.1+ chips)
+                if raw_scenes is not None:
+                    expected_scenes = lights_mod.pack_scenes(active_channels, device.channels)
+                    if raw_scenes != expected_scenes:
+                        pending_publishes.append((f"tp/{device_id}/a", bytes([lights_mod.CMD_SET_SCENES]) + expected_scenes))
+
+                # 4. Device-level lock reconciliation
+                if device.id.startswith("L") and device.channels <= 1:
+                    light = session.get(Light, device_id)
+                    if light:
+                        if "locked" in info:
+                            if info["locked"] != light.locked:
+                                pending_publishes.append((f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if light.locked else 0])))
+                            else:
+                                confirm_lock = (device_id, light.locked)
+                        if raw_prefs is None and info["prefs"]["power_on"] != light.power_on:
+                            pending_publishes.append((f"tp/{device_id}/a", bytes([lights_mod.CMD_SET_PREFS, light.power_on])))
+                elif "locked" in info:
+                    all_locked = bool(active_channels and all(c.locked for c in active_channels))
+                    if info["locked"] and not all_locked:
+                        pending_publishes.append((f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 0])))
+
+                config_synced = len(pending_publishes) == 0
+
+            info["config_synced"] = bool(config_synced)
 
         session.add(device)
         session.commit()
@@ -555,39 +666,36 @@ def _update_device_info(device_id: str, info: dict):
         publish(topic, payload)
     if confirm_lock:
         push_lock(confirm_lock[0], confirm_lock[1], confirmed=True)
+    if config_synced is not None:
+        _set_config_synced(device_id, config_synced)
 
 
 def push_lock(device_id: str, locked: bool, confirmed: bool):
     _push("device_lock", {"id": device_id, "locked": locked, "confirmed": confirmed})
 
 
-def _resend_lock(device_id: str):
-    """A lock or unlock sent while the switch was offline is lost (MQTT QoS 0, not retained),
-    so it's sent again whenever the switch reconnects. The switch answers with its info."""
+def _reconcile_on_connect(device_id: str):
+    """On BOOT / MQTT_CONNECTED: resend blind locks, or ask light switches for DEVICE_INFO
+    so _update_device_info reconciles BoardPins, channel bindings, scenes and locks atomically."""
     publishes: list[tuple[str, bytes]] = []
     with Session(engine) as session:
         device = session.exec(select(Device).where(Device.id == device_id)).first()
-        if not device or not lock.supports_lock(device_id, device.firmware_version):
+        if not device:
             return
         if device_id.startswith("B"):
+            if not lock.supports_lock(device_id, device.firmware_version):
+                return
             row = session.get(Blind, device_id)
             if row:
                 publishes.append((f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if row.locked else 0])))
         elif lights_mod.is_light_switch(device_id):
-            channels = lights_mod.get_switch_channels(device_id, session)
-            if device_id.startswith("L") and device.channels <= 1:
-                row = session.get(Light, device_id)
-                if row:
-                    publishes.append((f"tp/{device_id}/a", bytes([lock.CMD_SET_LOCK, 1 if row.locked else 0])))
-            else:
-                # Re-sync channel bindings (includes per-channel lock & peer light_id)
-                for ch in channels[:device.channels]:
-                    publishes.append((
-                        f"tp/{device_id}/a",
-                        bytes([lights_mod.CMD_SET_CHANNEL, ch.channel]) + lights_mod.pack_channel_binding(ch),
-                    ))
+            publishes.append((f"tp/{device_id}/a", bytes([CMD_GET_INFO])))
     for topic, payload in publishes:
         publish(topic, payload)
+
+
+# Alias kept for any external callers
+_resend_lock = _reconcile_on_connect
 
 
 def publish(topic: str, payload: bytes):

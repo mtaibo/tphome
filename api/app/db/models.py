@@ -12,6 +12,8 @@ class Device(SQLModel, table=True):
     firmware_version: Optional[str] = None
     channels: int = 1
     name: str = ""
+    board_preset: Optional[int] = None      # 0=Bseed 1G, 1=Bseed 2G, None=custom/blind
+    pins_json: Optional[str] = None         # JSON BoardPins when custom
 
     # Connection
     online: bool = False
@@ -70,6 +72,15 @@ class SwitchChannel(SQLModel, table=True):
     relay_idx: int = 0                      # Local relay 0..1 or 255 (none)
     power_on: int = 2                       # 0=off, 1=on, 2=last
     locked: bool = False                    # Per-channel admin lock
+    scene_id: Optional[int] = None          # Optional Scene ID (1..255) triggered on 2s hold
+
+
+class Scene(SQLModel, table=True):
+    """User-defined automation scene (ID 1..255, also triggerable from a 2s switch hold)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    icon: str = "sparkles"
+    actions: list = Field(default_factory=list, sa_column=Column(JSON))
 
 
 class FirmwareInfo(SQLModel, table=True):

@@ -5,7 +5,7 @@ import asyncio
 from db import database
 import mqtt
 
-from routers import devices, commands, admin, config, firmware, logs
+from routers import devices, commands, admin, config, firmware, logs, scenes
 import connections
 
 
@@ -29,3 +29,4 @@ app.include_router(config.router)
 app.include_router(admin.router)
 app.include_router(firmware.router)
 app.include_router(logs.router)
+app.include_router(scenes.router)

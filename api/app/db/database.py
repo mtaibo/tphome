@@ -9,13 +9,18 @@ engine = create_engine(DATABASE_URL)
 # Columns added after the table was first created, create_all() doesn't add them
 _ADDED_COLUMNS = {
     "device": {
-        "channels": "INTEGER NOT NULL DEFAULT 1",
-        "name":     "TEXT NOT NULL DEFAULT ''",
+        "channels":     "INTEGER NOT NULL DEFAULT 1",
+        "name":         "TEXT NOT NULL DEFAULT ''",
+        "board_preset": "INTEGER",
+        "pins_json":    "TEXT",
     },
     "blind": {"locked": "BOOLEAN NOT NULL DEFAULT 0"},
     "light": {
         "locked":   "BOOLEAN NOT NULL DEFAULT 0",
         "power_on": "INTEGER NOT NULL DEFAULT 2",
+    },
+    "switchchannel": {
+        "scene_id": "INTEGER",
     },
     "firmwareinfo": {
         "features":   "TEXT NOT NULL DEFAULT ''",

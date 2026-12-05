@@ -1,3 +1,4 @@
+import json
 import struct
 from typing import Optional
 from sqlmodel import Session, select
@@ -12,11 +13,17 @@ ROLE_SATELLITE = 2
 
 CH_FLAG_LOCKED = 0x01
 
+CMD_SET_PREFS   = 0xA5
 CMD_SET_CHANNEL = 0xA7
 CMD_SET_PINS    = 0xA8
+CMD_SET_SCENES  = 0xA9
 
 PRESET_BSEED_1G = 0
 PRESET_BSEED_2G = 1
+
+# Exact 10-byte Pins::BoardPins layouts matching firmware/include/hardware/bk7231n/pinout.h
+BSEED_1G_PINS = bytes([1, 7, 9, 23, 8, NO_PIN, 20, NO_PIN, 24, NO_PIN])
+BSEED_2G_PINS = bytes([2, 7, 9, 23, 6, 10, NO_PIN, 22, 24, 20])
 
 
 def is_light_switch(device_id: str) -> bool:
@@ -100,6 +107,66 @@ def pack_board_pins(
     )
 
 
+def unpack_board_pins(buf: bytes) -> dict:
+    """Decode 10-byte firmware Pins::BoardPins into a JSON-friendly dict."""
+    ch, led_net, backlight, zero_cross, b0, b1, l0, l1, r0, r1 = struct.unpack("<BBBBBBBBBB", buf[:10])
+    return {
+        "channels":   ch,
+        "led_net":    led_net,
+        "backlight":  backlight,
+        "zero_cross": zero_cross,
+        "btn":        [b0, b1],
+        "led":        [l0, l1],
+        "relay":      [r0, r1],
+    }
+
+
+def preset_for_device(device: Device) -> Optional[int]:
+    if device.pins_json:
+        return None
+    if device.board_preset in (PRESET_BSEED_1G, PRESET_BSEED_2G):
+        return device.board_preset
+    return PRESET_BSEED_2G if device.channels >= 2 else PRESET_BSEED_1G
+
+
+def board_pins_for_device(device: Device) -> bytes:
+    """Authoritative 10-byte BoardPins for a light switch according to DB."""
+    if device.pins_json:
+        try:
+            d = json.loads(device.pins_json)
+            return pack_board_pins(
+                channels=int(d.get("channels", device.channels)),
+                led_net=int(d.get("led_net", 7)),
+                backlight=int(d.get("backlight", 9)),
+                zero_cross=int(d.get("zero_cross", 23)),
+                btn=[int(x) for x in d.get("btn", [8, NO_PIN])],
+                led=[int(x) for x in d.get("led", [20, NO_PIN])],
+                relay=[int(x) for x in d.get("relay", [24, NO_PIN])],
+            )
+        except Exception:
+            pass
+    preset = preset_for_device(device)
+    return BSEED_2G_PINS if preset == PRESET_BSEED_2G else BSEED_1G_PINS
+
+
+def board_info_for_device(device: Device) -> dict:
+    return {
+        "preset": preset_for_device(device),
+        "pins":   unpack_board_pins(board_pins_for_device(device)),
+    }
+
+
+def pack_scenes(channels: list[SwitchChannel], max_channels: int = MAX_CHANNELS) -> bytes:
+    """2-byte firmware sceneId[MAX_CHANNELS] (0 = none, 1..255 = scene ID)."""
+    by_idx = {c.channel: c for c in channels}
+    out = bytearray()
+    for idx in range(MAX_CHANNELS):
+        ch = by_idx.get(idx) if idx < max_channels else None
+        sid = ch.scene_id if (ch and ch.scene_id and 1 <= ch.scene_id <= 255) else 0
+        out.append(sid)
+    return bytes(out)
+
+
 def find_master_channel(light_id: str, session: Session) -> Optional[tuple[Device, SwitchChannel]]:
     """Find the physical switch + channel that owns the relay for logical light `light_id`."""
     ch = session.exec(
@@ -165,4 +232,5 @@ def serialize_channel(ch: SwitchChannel) -> dict:
         "relay_idx": ch.relay_idx,
         "power_on":  ch.power_on,
         "locked":    ch.locked,
+        "scene_id":  ch.scene_id,
     }

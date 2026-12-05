@@ -2,12 +2,13 @@ from auth import require_admin
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from db.database import get_session
-from db.models import Device, Blind, Light, SwitchChannel, PendingDevice, Config
+from db.models import Device, Blind, Light, SwitchChannel, PendingDevice, Config, Scene
 from pydantic import BaseModel
 from typing import Optional, Union
 from routers.admin import reset_mem
 import lights as lights_mod
 import mqtt
+import json
 import struct
 
 router = APIRouter(tags=["Devices"])
@@ -39,6 +40,11 @@ class ChannelBindingPayload(BaseModel):
     relay_idx: int = 0
     power_on: int = 2
     locked: bool = False
+    scene_id: Optional[int] = None
+
+
+class SwitchChannelsPayload(BaseModel):
+    bindings: list[ChannelBindingPayload]
 
 
 class SwitchPatch(BaseModel):
@@ -67,6 +73,8 @@ class ConfigureDevice(BaseModel):
     prefs: Union[BlindPrefs, dict] = {}
     name: str = ""
     channels: int = 1
+    board_preset: Optional[int] = None
+    pins: Optional[dict] = None
     bindings: Optional[list[ChannelBindingPayload]] = None
 
 
@@ -98,10 +106,14 @@ def _build_response(device: Device, session: Session) -> Response:
     elif lights_mod.is_light_switch(device.id):
         channels = lights_mod.get_switch_channels(device.id, session)
         light = session.get(Light, device.id) if device.id.startswith("L") else None
+        board_info = lights_mod.board_info_for_device(device)
         state = {"on": light.on} if light else {}
         prefs = {
             "power_on": channels[0].power_on if channels else (light.power_on if light else 2),
             "channels": device.channels,
+            "board_preset": board_info["preset"],
+            "board_pins": board_info["pins"],
+            "config_synced": mqtt.is_config_synced(device.id),
             "bindings": [lights_mod.serialize_channel(c) for c in channels],
         }
 
@@ -119,6 +131,44 @@ def _build_response(device: Device, session: Session) -> Response:
         prefs=prefs,
         state=state,
     )
+
+
+def _normalize_scene_id(scene_id: Optional[int], session: Session) -> Optional[int]:
+    if scene_id is None or scene_id == 0:
+        return None
+    if not (1 <= scene_id <= 255):
+        raise HTTPException(status_code=422, detail="scene_id must be between 1 and 255")
+    if session.get(Scene, scene_id) is None:
+        raise HTTPException(status_code=404, detail=f"Scene #{scene_id} not found")
+    return scene_id
+
+
+def _validate_channel_binding(b: ChannelBindingPayload):
+    if not (0 <= b.channel < lights_mod.MAX_CHANNELS):
+        raise HTTPException(status_code=422, detail="Channel must be 0 or 1")
+    if b.role not in (lights_mod.ROLE_OFF, lights_mod.ROLE_MASTER, lights_mod.ROLE_SATELLITE):
+        raise HTTPException(status_code=422, detail="Invalid role (0=OFF, 1=MASTER, 2=SATELLITE)")
+    if b.power_on not in (0, 1, 2):
+        raise HTTPException(status_code=422, detail="power_on must be 0, 1 or 2")
+    if b.relay_idx not in (0, 1, lights_mod.NO_PIN):
+        raise HTTPException(status_code=422, detail="relay_idx must be 0, 1 or 255")
+
+
+def _validate_no_shared_relays(bindings: list[ChannelBindingPayload]):
+    seen_ch: set[int] = set()
+    used_relays: set[int] = set()
+    for b in bindings:
+        _validate_channel_binding(b)
+        if b.channel in seen_ch:
+            raise HTTPException(status_code=422, detail=f"Duplicate channel {b.channel}")
+        seen_ch.add(b.channel)
+        if b.role == lights_mod.ROLE_MASTER and b.relay_idx != lights_mod.NO_PIN:
+            if b.relay_idx in used_relays:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Two MASTER channels cannot share relay {b.relay_idx}",
+                )
+            used_relays.add(b.relay_idx)
 
 
 def _encode_device_id(id: str) -> bytes:
@@ -207,6 +257,7 @@ def get_lights(session: Session = Depends(get_session)):
                 "channel":     c.channel,
                 "name":        c.name,
                 "online":      all_devices[c.switch_id].online if c.switch_id in all_devices else False,
+                "scene_id":    c.scene_id,
             }
             for c in bound
             if c.role == lights_mod.ROLE_SATELLITE
@@ -218,6 +269,7 @@ def get_lights(session: Session = Depends(get_session)):
                 "switch_id":   master_dev.id,
                 "switch_name": _switch_display_name(master_dev, config_lights),
                 "channel":     master_ch.channel if master_ch else 0,
+                "scene_id":    master_ch.scene_id if master_ch else None,
             }
 
         is_locked = bool((light and light.locked) or (master_ch and master_ch.locked))
@@ -248,10 +300,14 @@ def get_switches(session: Session = Depends(get_session)):
         channels = lights_mod.ensure_switch_channels(dev, session)
         light_row = session.get(Light, dev.id) if dev.id.startswith("L") else None
         locked = bool(light_row and light_row.locked) or (bool(channels) and all(c.locked for c in channels))
+        board_info = lights_mod.board_info_for_device(dev)
         result.append({
-            "id":       dev.id,
-            "name":     _switch_display_name(dev, config_lights),
-            "channels": dev.channels,
+            "id":            dev.id,
+            "name":          _switch_display_name(dev, config_lights),
+            "channels":      dev.channels,
+            "board_preset":  board_info["preset"],
+            "board_pins":    board_info["pins"],
+            "config_synced": mqtt.is_config_synced(dev.id),
             "hardware": {
                 "mac":              dev.mac,
                 "firmware_version": dev.firmware_version,
@@ -273,18 +329,127 @@ def patch_switch(switch_id: str, data: SwitchPatch, session: Session = Depends(g
         raise HTTPException(status_code=422, detail="Not a light switch")
     if data.name is not None:
         dev.name = data.name.strip()
+    channels_changed = False
     if data.channels is not None:
         if data.channels not in (1, 2):
             raise HTTPException(status_code=422, detail="Channels must be 1 or 2")
-        dev.channels = data.channels
+        if dev.channels != data.channels:
+            dev.channels = data.channels
+            channels_changed = True
+            if not dev.pins_json:
+                dev.board_preset = lights_mod.PRESET_BSEED_2G if data.channels == 2 else lights_mod.PRESET_BSEED_1G
     session.add(dev)
     session.commit()
     channels = lights_mod.ensure_switch_channels(dev, session)
+    if channels_changed:
+        mqtt.mark_config_dirty(dev.id)
+    board_info = lights_mod.board_info_for_device(dev)
     return {
-        "id": dev.id,
-        "name": dev.name,
-        "channels": dev.channels,
-        "bindings": [lights_mod.serialize_channel(c) for c in channels[:dev.channels]],
+        "id":            dev.id,
+        "name":          dev.name,
+        "channels":      dev.channels,
+        "board_preset":  board_info["preset"],
+        "board_pins":    board_info["pins"],
+        "config_synced": mqtt.is_config_synced(dev.id),
+        "bindings":      [lights_mod.serialize_channel(c) for c in channels[:dev.channels]],
+    }
+
+
+def _push_switch_state_atomic(switch_id: str, session: Session, push_scenes: bool = True):
+    dev = session.get(Device, switch_id)
+    if not dev:
+        return
+    channels = lights_mod.get_switch_channels(switch_id, session)
+    active = [c for c in channels if c.channel < dev.channels]
+    mqtt.mark_config_dirty(switch_id)
+    mqtt.publish(
+        f"tp/{switch_id}/a",
+        bytes([lights_mod.CMD_SET_PREFS]) + lights_mod.pack_prefs(active),
+    )
+    if push_scenes:
+        mqtt.publish(
+            f"tp/{switch_id}/a",
+            bytes([lights_mod.CMD_SET_SCENES]) + lights_mod.pack_scenes(active, dev.channels),
+        )
+
+
+@router.put("/devices/switches/{switch_id}/channels", dependencies=[Depends(require_admin)])
+def put_switch_channels(
+    switch_id: str,
+    data: SwitchChannelsPayload,
+    session: Session = Depends(get_session),
+):
+    """Atomically save all channel bindings for a switch in one transaction and push one 0xA5 + 0xA9."""
+    dev = _get_device(switch_id, session)
+    if not lights_mod.is_light_switch(dev.id):
+        raise HTTPException(status_code=422, detail="Not a light switch")
+    if not data.bindings:
+        raise HTTPException(status_code=422, detail="At least one channel binding is required")
+
+    _validate_no_shared_relays(data.bindings)
+
+    demoted_switches: set[str] = set()
+    updated_rows: list[SwitchChannel] = []
+
+    for b in data.bindings:
+        scene_id = _normalize_scene_id(b.scene_id, session)
+        relay_idx = lights_mod.NO_PIN if b.role != lights_mod.ROLE_MASTER else b.relay_idx
+
+        # Ensure only one MASTER owns a given logical light_id across all switches
+        if b.role == lights_mod.ROLE_MASTER and b.light_id:
+            others = session.exec(
+                select(SwitchChannel).where(
+                    SwitchChannel.light_id == b.light_id,
+                    SwitchChannel.role == lights_mod.ROLE_MASTER,
+                )
+            ).all()
+            for other in others:
+                if other.switch_id == switch_id:
+                    continue
+                other.role = lights_mod.ROLE_SATELLITE
+                other.relay_idx = lights_mod.NO_PIN
+                session.add(other)
+                demoted_switches.add(other.switch_id)
+
+        row = session.get(SwitchChannel, (switch_id, b.channel))
+        if not row:
+            row = SwitchChannel(switch_id=switch_id, channel=b.channel)
+
+        row.name      = b.name.strip()
+        row.light_id  = b.light_id or None
+        row.role      = b.role
+        row.relay_idx = relay_idx
+        row.power_on  = b.power_on
+        row.locked    = b.locked
+        row.scene_id  = scene_id
+        session.add(row)
+        updated_rows.append(row)
+
+        if row.role == lights_mod.ROLE_MASTER and row.light_id:
+            light = lights_mod.ensure_light_row(row.light_id, session, power_on=row.power_on)
+            if light:
+                light.power_on = row.power_on
+                light.locked   = row.locked
+                session.add(light)
+
+        if b.channel + 1 > dev.channels:
+            dev.channels = b.channel + 1
+            if not dev.pins_json:
+                dev.board_preset = lights_mod.PRESET_BSEED_2G if dev.channels == 2 else lights_mod.PRESET_BSEED_1G
+            session.add(dev)
+
+    session.commit()
+
+    # Push atomic 12B SET_PREFS + 2B SET_SCENES to the switch (and atomic SET_PREFS to demoted switches)
+    _push_switch_state_atomic(switch_id, session, push_scenes=True)
+    for other_id in sorted(demoted_switches):
+        _push_switch_state_atomic(other_id, session, push_scenes=False)
+
+    channels = lights_mod.get_switch_channels(switch_id, session)
+    return {
+        "switch_id":     switch_id,
+        "config_synced": False,
+        "bindings":      [lights_mod.serialize_channel(c) for c in channels[:dev.channels]],
     }
 
 
@@ -298,20 +463,24 @@ def put_switch_channel(
     dev = _get_device(switch_id, session)
     if not lights_mod.is_light_switch(dev.id):
         raise HTTPException(status_code=422, detail="Not a light switch")
-    if not (0 <= channel < lights_mod.MAX_CHANNELS):
-        raise HTTPException(status_code=422, detail="Channel must be 0 or 1")
-    if data.role not in (lights_mod.ROLE_OFF, lights_mod.ROLE_MASTER, lights_mod.ROLE_SATELLITE):
-        raise HTTPException(status_code=422, detail="Invalid role (0=OFF, 1=MASTER, 2=SATELLITE)")
-    if data.power_on not in (0, 1, 2):
-        raise HTTPException(status_code=422, detail="power_on must be 0, 1 or 2")
-    if data.relay_idx not in (0, 1, lights_mod.NO_PIN):
-        raise HTTPException(status_code=422, detail="relay_idx must be 0, 1 or 255")
+    payload = data.model_copy(update={"channel": channel})
+    _validate_channel_binding(payload)
+    scene_id = _normalize_scene_id(data.scene_id, session)
 
     # Satellites never drive a local relay
     relay_idx = lights_mod.NO_PIN if data.role != lights_mod.ROLE_MASTER else data.relay_idx
 
+    # Reject relay collision with another MASTER channel on the same switch
+    if data.role == lights_mod.ROLE_MASTER and relay_idx != lights_mod.NO_PIN:
+        for sibling in lights_mod.get_switch_channels(switch_id, session):
+            if sibling.channel != channel and sibling.role == lights_mod.ROLE_MASTER and sibling.relay_idx == relay_idx:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Channel {sibling.channel} already uses relay {relay_idx}; use PUT /devices/switches/{switch_id}/channels to swap relays atomically",
+                )
+
     # Ensure only one MASTER owns a given logical light_id
-    demoted_channels: list[SwitchChannel] = []
+    demoted_switches: set[str] = set()
     if data.role == lights_mod.ROLE_MASTER and data.light_id:
         others = session.exec(
             select(SwitchChannel).where(
@@ -325,7 +494,8 @@ def put_switch_channel(
             other.role = lights_mod.ROLE_SATELLITE
             other.relay_idx = lights_mod.NO_PIN
             session.add(other)
-            demoted_channels.append(other)
+            if other.switch_id != switch_id:
+                demoted_switches.add(other.switch_id)
 
     row = session.get(SwitchChannel, (switch_id, channel))
     if not row:
@@ -337,6 +507,7 @@ def put_switch_channel(
     row.relay_idx = relay_idx
     row.power_on  = data.power_on
     row.locked    = data.locked
+    row.scene_id  = scene_id
     session.add(row)
 
     if row.role == lights_mod.ROLE_MASTER and row.light_id:
@@ -348,23 +519,19 @@ def put_switch_channel(
 
     if channel + 1 > dev.channels:
         dev.channels = channel + 1
+        if not dev.pins_json:
+            dev.board_preset = lights_mod.PRESET_BSEED_2G if dev.channels == 2 else lights_mod.PRESET_BSEED_1G
         session.add(dev)
 
     session.commit()
     session.refresh(row)
 
-    # Push binary binding to the physical switch (and any demoted former Master)
-    mqtt.publish(
-        f"tp/{switch_id}/a",
-        bytes([lights_mod.CMD_SET_CHANNEL, channel]) + lights_mod.pack_channel_binding(row),
-    )
-    for other in demoted_channels:
-        mqtt.publish(
-            f"tp/{other.switch_id}/a",
-            bytes([lights_mod.CMD_SET_CHANNEL, other.channel]) + lights_mod.pack_channel_binding(other),
-        )
+    # Push atomic 12B SET_PREFS + 2B SET_SCENES to the switch (and any demoted former Master)
+    _push_switch_state_atomic(switch_id, session, push_scenes=True)
+    for other_id in sorted(demoted_switches):
+        _push_switch_state_atomic(other_id, session, push_scenes=False)
 
-    return {"switch_id": switch_id, "binding": lights_mod.serialize_channel(row)}
+    return {"switch_id": switch_id, "config_synced": False, "binding": lights_mod.serialize_channel(row)}
 
 
 @router.get("/devices/pending", response_model=list[str])
@@ -428,26 +595,57 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
     if data.channels not in (1, 2):
         raise HTTPException(status_code=422, detail="Channels must be 1 or 2")
 
+    is_light = lights_mod.is_light_switch(data.id)
+    if is_light and data.bindings:
+        _validate_no_shared_relays(data.bindings)
+
+    board_preset: Optional[int] = None
+    pins_json: Optional[str] = None
+    if is_light:
+        if data.pins is not None:
+            pins_json = json.dumps(data.pins)
+            board_preset = None
+        elif data.board_preset in (lights_mod.PRESET_BSEED_1G, lights_mod.PRESET_BSEED_2G):
+            board_preset = data.board_preset
+        else:
+            board_preset = lights_mod.PRESET_BSEED_2G if data.channels == 2 else lights_mod.PRESET_BSEED_1G
+
     # Create Device
     device = Device(
         id=data.id,
         mac=data.mac,
         name=data.name.strip(),
-        channels=data.channels if lights_mod.is_light_switch(data.id) else 1,
+        channels=data.channels if is_light else 1,
+        board_preset=board_preset,
+        pins_json=pins_json,
     )
     session.add(device)
 
     created_channels: list[SwitchChannel] = []
+    demoted_switches: set[str] = set()
 
     if data.id[0] == "B":
         prefs_dict = data.prefs.model_dump() if isinstance(data.prefs, BlindPrefs) else data.prefs
         blind = Blind(id=data.id, **prefs_dict)
         session.add(blind)
 
-    elif lights_mod.is_light_switch(data.id):
+    elif is_light:
         if data.bindings:
             for b in data.bindings:
+                scene_id = _normalize_scene_id(b.scene_id, session)
                 relay_idx = lights_mod.NO_PIN if b.role != lights_mod.ROLE_MASTER else b.relay_idx
+                if b.role == lights_mod.ROLE_MASTER and b.light_id:
+                    others = session.exec(
+                        select(SwitchChannel).where(
+                            SwitchChannel.light_id == b.light_id,
+                            SwitchChannel.role == lights_mod.ROLE_MASTER,
+                        )
+                    ).all()
+                    for other in others:
+                        other.role = lights_mod.ROLE_SATELLITE
+                        other.relay_idx = lights_mod.NO_PIN
+                        session.add(other)
+                        demoted_switches.add(other.switch_id)
                 ch = SwitchChannel(
                     switch_id=data.id,
                     channel=b.channel,
@@ -457,6 +655,7 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
                     relay_idx=relay_idx,
                     power_on=b.power_on,
                     locked=b.locked,
+                    scene_id=scene_id,
                 )
                 session.add(ch)
                 created_channels.append(ch)
@@ -487,7 +686,7 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
         session.rollback()
         raise HTTPException(status_code=500, detail=f"Database error during configuration: {e}")
 
-    # Send new ID + prefs to device via MQTT
+    # Send new ID + prefs (+ BoardPins for v2.1 lights) via MQTT
     device_id_bytes = _encode_device_id(data.id)
 
     if data.id[0] == "B":
@@ -499,9 +698,14 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
             prefs['inverted_relays']
         )
         mqtt.publish(f"def/{data.mac}/a", device_id_bytes + prefs_payload)
-    elif data.bindings and created_channels:
-        # v2.0.0 light firmware accepts DeviceID (3 B) + Settings::Prefs (12 B) on provisioning
-        mqtt.publish(f"def/{data.mac}/a", device_id_bytes + lights_mod.pack_prefs(created_channels))
+    elif is_light:
+        mqtt.mark_config_dirty(data.id)
+        prefs_bytes = lights_mod.pack_prefs(created_channels)
+        pins_bytes = lights_mod.board_pins_for_device(device)
+        # ProvisionDataV2 (25 B): DeviceID (3 B) + Prefs (12 B) + BoardPins (10 B)
+        mqtt.publish(f"def/{data.mac}/a", device_id_bytes + prefs_bytes + pins_bytes)
+        for other_id in sorted(demoted_switches):
+            _push_switch_state_atomic(other_id, session, push_scenes=False)
     else:
         mqtt.publish(f"def/{data.mac}/a", device_id_bytes)
 
