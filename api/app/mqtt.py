@@ -10,11 +10,15 @@ import lights as lights_mod
 import threading
 import asyncio
 import struct
+import time
 import os
 
 BROKER_HOST = os.getenv("MQTT_BROKER", "mqtt-broker")
 BROKER_PORT = int(os.getenv("MQTT_PORT", 1883))
 CMD_PING = 0xC3  # the same ping as routers/commands.py, on the command topic tp/<id>/c
+CMD_RESET_MEM = 0xA2
+_UNKNOWN_RESET_COOLDOWN = 15.0  # seconds between auto-resets for the same unregistered ID
+_last_unknown_reset: dict[str, float] = {}
 
 client = mqtt.Client()
 _loop: asyncio.AbstractEventLoop = None
@@ -209,6 +213,12 @@ def on_message(client, userdata, message):
         label, detail = _decode_incoming(topic, payload)
         _log_message(device_id, "rx", message.topic, payload, label, detail)
 
+    # Auto-wipe any switch that still holds a configured ID removed from the web while offline
+    is_lwt = topic[2] == "s" and len(payload) > 0 and payload[0] == 0xFF
+    if topic[0] == "tp" and topic[2] in ("s", "l") and not is_lwt:
+        if _reset_if_unregistered(device_id):
+            return
+
     # BOOT or MQTT_CONNECTED log — the device just (re)connected, after its LWT if there was one
     if topic[0] == "tp" and topic[2] == "l" and payload[:1] in (b"\x01", b"\x20"):
         _update_online(device_id, online=True)
@@ -318,6 +328,27 @@ def on_message(client, userdata, message):
 
 def _is_unconfigured(device_id: str) -> bool:
     return len(device_id) == 4 and all(c in "0123456789ABCDEF" for c in device_id)
+
+
+def _is_configured_id(device_id: str) -> bool:
+    return len(device_id) == 5 and device_id[0] in ("B", "L", "S") and device_id[1:].isdigit()
+
+
+def _reset_if_unregistered(device_id: str) -> bool:
+    """If a switch talks with a configured ID (B/L/Szzdd) not in the DB (e.g. deleted from the
+    panel while offline), send RESET_MEM so it wipes its flash and reappears as pending."""
+    if not _is_configured_id(device_id):
+        return False
+    with Session(engine) as session:
+        if session.get(Device, device_id) is not None:
+            return False
+    now = time.monotonic()
+    if now - _last_unknown_reset.get(device_id, 0.0) < _UNKNOWN_RESET_COOLDOWN:
+        return True
+    _last_unknown_reset[device_id] = now
+    print(f"[MQTT] Unregistered switch {device_id} came online -> sending RESET_MEM")
+    publish(f"tp/{device_id}/a", bytes([CMD_RESET_MEM]))
+    return True
 
 
 def _same_mac(stored: str, short: str) -> bool:

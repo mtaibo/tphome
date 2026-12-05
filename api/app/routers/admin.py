@@ -133,9 +133,9 @@ def set_pins(id: str, data: PinsPayload, session: Session = Depends(get_session)
         raise HTTPException(status_code=422, detail="Only light switches support SET_PINS")
 
     if data.preset is not None:
-        if data.preset != lights_mod.PRESET_BSEED_1G:
+        if data.preset not in (lights_mod.PRESET_BSEED_1G, lights_mod.PRESET_BSEED_2G):
             raise HTTPException(status_code=422, detail="Unknown board preset")
-        dev.channels = 1
+        dev.channels = 2 if data.preset == lights_mod.PRESET_BSEED_2G else 1
         session.add(dev)
         session.commit()
         lights_mod.ensure_switch_channels(dev, session)

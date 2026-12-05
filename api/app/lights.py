@@ -16,6 +16,7 @@ CMD_SET_CHANNEL = 0xA7
 CMD_SET_PINS    = 0xA8
 
 PRESET_BSEED_1G = 0
+PRESET_BSEED_2G = 1
 
 
 def is_light_switch(device_id: str) -> bool:
