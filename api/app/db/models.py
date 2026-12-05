@@ -79,6 +79,9 @@ class FirmwareInfo(SQLModel, table=True):
     target: str
     version: str
     notes: str = ""
+    features: str = ""
+    size_bytes: int = 0
+    sha256: str = ""
     uploaded_at: str
     active: bool = False
 

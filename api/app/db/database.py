@@ -17,6 +17,11 @@ _ADDED_COLUMNS = {
         "locked":   "BOOLEAN NOT NULL DEFAULT 0",
         "power_on": "INTEGER NOT NULL DEFAULT 2",
     },
+    "firmwareinfo": {
+        "features":   "TEXT NOT NULL DEFAULT ''",
+        "size_bytes": "INTEGER NOT NULL DEFAULT 0",
+        "sha256":     "TEXT NOT NULL DEFAULT ''",
+    },
 }
 
 
