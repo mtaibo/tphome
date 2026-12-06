@@ -107,14 +107,15 @@ namespace Lights {
         showState();
     }
 
-    void set(uint8_t ch, bool on) {
+    void set(uint8_t ch, bool on, bool force) {
         if (ch >= channelCount()) return;
 
         const auto& b = Settings::prefs.ch[ch];
         if (b.role == Settings::ROLE_OFF) return;
 
-        /* Locked by an admin: light stays as it was, still answer MQTT/peers */
-        if (isLocked(ch)) {
+        /* Locked by an admin: physical/peer presses are dropped, still answer MQTT/peers;
+         * admin MQTT commands pass force=true to control the light while keeping it locked */
+        if (!force && isLocked(ch)) {
             if (b.role == Settings::ROLE_MASTER && b.lightId != 0) {
                 Peer::sendState(b.lightId, _on[ch], true);
             }
@@ -137,20 +138,24 @@ namespace Lights {
         }
 
         if (b.lightId != 0) {
-            Peer::sendState(b.lightId, _on[ch], false);
+            Peer::sendState(b.lightId, _on[ch], isLocked(ch));
         }
 
         Commands::publishState(); // Also answers a command that changed nothing
     }
 
-    void toggle(uint8_t ch) {
+    void toggle(uint8_t ch, bool force) {
         if (ch >= channelCount()) return;
         const auto& b = Settings::prefs.ch[ch];
         if (b.role == Settings::ROLE_SATELLITE) {
-            press(ch);
+            if (!force) {
+                press(ch);
+            } else if (b.lightId != 0) {
+                Peer::sendCommand(b.lightId, Peer::FrameType::CMD_TOGGLE);
+            }
             return;
         }
-        set(ch, !_on[ch]);
+        set(ch, !_on[ch], force);
     }
 
     void press(uint8_t ch) {

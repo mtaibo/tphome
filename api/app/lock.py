@@ -1,6 +1,7 @@
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlmodel import Session, select
 from db.models import Blind, Light, SwitchChannel
+import auth
 import lights as lights_mod
 
 CMD_SET_LOCK = 0xA6
@@ -52,4 +53,17 @@ def is_locked(id: str, session: Session, channel: int | None = None) -> bool:
 
 def ensure_unlocked(id: str, session: Session, channel: int | None = None):
     if is_locked(id, session, channel=channel):
+        raise HTTPException(status_code=423, detail="Device locked by an admin")
+
+
+def ensure_can_control(
+    id: str,
+    session: Session,
+    request: Request | None = None,
+    channel: int | None = None,
+):
+    """Unlocked devices can be moved by anyone; locked devices can still be moved by an admin."""
+    if is_locked(id, session, channel=channel):
+        if request is not None and auth.is_admin(request):
+            return
         raise HTTPException(status_code=423, detail="Device locked by an admin")

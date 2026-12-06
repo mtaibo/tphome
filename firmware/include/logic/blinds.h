@@ -13,7 +13,7 @@ namespace Blinds {
     void update();
 
     namespace Position {
-        void set(uint16_t targetPosition); // 0 (closed) - 10000 (open)
+        void set(uint16_t targetPosition, bool force = false); // 0 (closed) - 10000 (open)
     }
 }
 

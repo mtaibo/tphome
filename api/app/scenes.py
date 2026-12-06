@@ -14,12 +14,12 @@ LIGHT_OPS = {"on": CMD_ON, "off": CMD_OFF, "toggle": CMD_TOGGLE}
 BLIND_OPS = {"up": CMD_UP, "down": CMD_DOWN, "stop": CMD_STOP}
 
 
-def _send_light_op(light_id: str, op_byte: int, session: Session, publish_fn) -> str:
+def _send_light_op(light_id: str, op_byte: int, session: Session, publish_fn, allow_locked: bool = False) -> str:
     """Execute one light action. Returns 'ok', 'locked', or 'missing'."""
     master = lights_mod.find_master_channel(light_id, session)
     if master:
         dev, ch = master
-        if lock_mod.is_locked(light_id, session) or lock_mod.is_locked(dev.id, session, channel=ch.channel):
+        if not allow_locked and (lock_mod.is_locked(light_id, session) or lock_mod.is_locked(dev.id, session, channel=ch.channel)):
             return "locked"
         target_ch = ch.channel if (ch.channel > 0 or dev.channels > 1) else None
         payload = bytes([op_byte]) if target_ch is None else bytes([op_byte, target_ch])
@@ -29,17 +29,17 @@ def _send_light_op(light_id: str, op_byte: int, session: Session, publish_fn) ->
     dev = session.get(Device, light_id)
     if not dev:
         return "missing"
-    if lock_mod.is_locked(light_id, session):
+    if not allow_locked and lock_mod.is_locked(light_id, session):
         return "locked"
     publish_fn(f"tp/{dev.id}/c", bytes([op_byte]))
     return "ok"
 
 
-def _send_blind_op(blind_id: str, op: str, value: int | None, session: Session, publish_fn) -> str:
+def _send_blind_op(blind_id: str, op: str, value: int | None, session: Session, publish_fn, allow_locked: bool = False) -> str:
     dev = session.get(Device, blind_id)
     if not dev or not blind_id.startswith("B"):
         return "missing"
-    if lock_mod.is_locked(blind_id, session):
+    if not allow_locked and lock_mod.is_locked(blind_id, session):
         return "locked"
     if op == "set":
         if value is None or not (0 <= int(value) <= 100):
@@ -53,8 +53,8 @@ def _send_blind_op(blind_id: str, op: str, value: int | None, session: Session, 
     return "ok"
 
 
-def execute_scene(scene: Scene, session: Session, publish_fn) -> dict:
-    """Run every action in a Scene, skipping locked or missing targets without aborting."""
+def execute_scene(scene: Scene, session: Session, publish_fn, allow_locked: bool = False) -> dict:
+    """Run every action in a Scene, skipping locked (unless allow_locked) or missing targets."""
     executed = 0
     skipped_locked = 0
     skipped_missing = 0
@@ -82,7 +82,7 @@ def execute_scene(scene: Scene, session: Session, publish_fn) -> dict:
                     light_ids.append(ch.light_id)
 
             for lid in light_ids:
-                res = _send_light_op(lid, op_byte, session, publish_fn)
+                res = _send_light_op(lid, op_byte, session, publish_fn, allow_locked=allow_locked)
                 if res == "ok":
                     executed += 1
                 elif res == "locked":
@@ -95,7 +95,7 @@ def execute_scene(scene: Scene, session: Session, publish_fn) -> dict:
             op_byte = LIGHT_OPS.get(op)
             if not lid or op_byte is None:
                 continue
-            res = _send_light_op(lid, op_byte, session, publish_fn)
+            res = _send_light_op(lid, op_byte, session, publish_fn, allow_locked=allow_locked)
             if res == "ok":
                 executed += 1
             elif res == "locked":
@@ -107,7 +107,7 @@ def execute_scene(scene: Scene, session: Session, publish_fn) -> dict:
             bid = action.get("id")
             if not bid:
                 continue
-            res = _send_blind_op(bid, op, action.get("value"), session, publish_fn)
+            res = _send_blind_op(bid, op, action.get("value"), session, publish_fn, allow_locked=allow_locked)
             if res == "ok":
                 executed += 1
             elif res == "locked":

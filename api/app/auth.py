@@ -28,3 +28,19 @@ def require_admin(request: Request) -> dict:
     if user.get("is_admin") is not True:
         raise HTTPException(status_code=403, detail="Admin only")
     return user
+
+
+def is_admin(request: Request) -> bool:
+    """Return True if the request belongs to an admin user; never raises."""
+    headers = {k: v for k in ("cookie", "authorization") if (v := request.headers.get(k))}
+    if not headers:
+        return False
+
+    req = urllib.request.Request(f"{AUTH_URL}/auth/passkey/me", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            user = json.loads(resp.read())
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+        return False
+
+    return user.get("is_admin") is True

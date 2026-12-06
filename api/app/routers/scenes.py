@@ -1,8 +1,9 @@
 from typing import Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
+import auth
 from auth import require_admin
 from db.database import get_session
 from db.models import Device, Scene, SwitchChannel
@@ -157,11 +158,11 @@ def delete_scene(scene_id: int, session: Session = Depends(get_session)):
 
 
 @router.post("/{scene_id}/run")
-def run_scene(scene_id: int, session: Session = Depends(get_session)):
+def run_scene(scene_id: int, request: Request, session: Session = Depends(get_session)):
     scene = session.get(Scene, scene_id)
     if not scene:
         raise HTTPException(status_code=404, detail="Scene not found")
-    result = scenes_mod.execute_scene(scene, session, mqtt.publish)
+    result = scenes_mod.execute_scene(scene, session, mqtt.publish, allow_locked=auth.is_admin(request))
     mqtt._push("scene_triggered", {
         "scene_id":  scene.id,
         "name":      scene.name,

@@ -7,8 +7,8 @@
 namespace Lights {
 
     void setup();                                  // Apply power-on preferences for every channel
-    void set(uint8_t ch, bool on);                 // Control a channel (MQTT, button or peer)
-    void toggle(uint8_t ch);
+    void set(uint8_t ch, bool on, bool force = false); // Control a channel (MQTT passes force=true; button/peer respect lock)
+    void toggle(uint8_t ch, bool force = false);
     void press(uint8_t ch);                        // Physical touch on channel ch (MASTER or SATELLITE)
     bool isOn(uint8_t ch = 0);
     bool isLocked(uint8_t ch);                     // True if device-locked or channel-locked

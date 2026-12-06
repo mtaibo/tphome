@@ -53,7 +53,7 @@ namespace Blinds {
 
             /* Start next movement */
             Settings::prefs.invertedRelays ? Hardware::RelayDown::on() : Hardware::RelayUp::on();
-            Leds::set(Pins::LED_TOP, Leds::ON);
+            if (!Settings::locked) Leds::set(Pins::LED_TOP, Leds::ON);
         }
 
         static void down() {
@@ -61,7 +61,7 @@ namespace Blinds {
 
             /* Start next movement */
             Settings::prefs.invertedRelays ? Hardware::RelayUp::on() : Hardware::RelayDown::on();
-            Leds::set(Pins::LED_BTM, Leds::ON);
+            if (!Settings::locked) Leds::set(Pins::LED_BTM, Leds::ON);
         }
     }
 
@@ -77,7 +77,7 @@ namespace Blinds {
                     Settings::state.currentPosition = _motor.nextPosition;
             
             Relays::stop();
-            Leds::set(Pins::LED_MID, Leds::ON, Leds::MEDIUM, 0, 50);
+            if (!Settings::locked) Leds::set(Pins::LED_MID, Leds::ON, Leds::MEDIUM, 0, 50);
 
             Commands::publishState();
         }
@@ -171,10 +171,10 @@ namespace Blinds {
             }
         }
 
-        void set(uint16_t targetPosition) {
+        void set(uint16_t targetPosition, bool force) {
 
-            /* Every movement goes through here, buttons and MQTT alike */
-            if (Settings::locked) return;
+            /* Physical presses are blocked while locked; admin MQTT commands pass force=true */
+            if (!force && Settings::locked) return;
 
             /* Ignore this function call if the device is at asked position */
             if (targetPosition > Settings::state.currentPosition) {

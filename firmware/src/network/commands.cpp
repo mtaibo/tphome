@@ -251,14 +251,14 @@ namespace Commands {
         #if defined(DEVICE_TYPE_BLIND)
 
             (void) length;
-            if (cmd <= 100) {Blinds::Position::set(cmd * 100); return;}
+            if (cmd <= 100) {Blinds::Position::set(cmd * 100, true); return;}
 
             switch (static_cast<Cmd>(cmd)) {
-                case Cmd::UP: Blinds::Position::set(10000); break;
+                case Cmd::UP: Blinds::Position::set(10000, true); break;
                 case Cmd::DOWN:
                     if (Settings::state.currentPosition > Settings::prefs.downPosition) {
-                        Blinds::Position::set(Settings::prefs.downPosition);
-                    } else Blinds::Position::set(0);
+                        Blinds::Position::set(Settings::prefs.downPosition, true);
+                    } else Blinds::Position::set(0, true);
                     break;
                 case Cmd::STOP: Blinds::stop(); break;
                 case Cmd::PING: ping(); break;
@@ -270,12 +270,12 @@ namespace Commands {
 
             const uint8_t ch = (length >= 2) ? payload[1] : 0;
 
-            if (cmd <= 100) {Lights::set(ch, cmd > 0); return;}
+            if (cmd <= 100) {Lights::set(ch, cmd > 0, true); return;}
 
             switch (static_cast<Cmd>(cmd)) {
-                case Cmd::ON:     Lights::set(ch, true); break;
-                case Cmd::OFF:    Lights::set(ch, false); break;
-                case Cmd::TOGGLE: Lights::toggle(ch); break;
+                case Cmd::ON:     Lights::set(ch, true, true); break;
+                case Cmd::OFF:    Lights::set(ch, false, true); break;
+                case Cmd::TOGGLE: Lights::toggle(ch, true); break;
                 case Cmd::PING:   ping(); break;
                 case Cmd::STATE:  publishState(); break;
                 default: break;
