@@ -154,16 +154,6 @@ def _validate_channel_binding(b: ChannelBindingPayload):
         raise HTTPException(status_code=422, detail="relay_idx must be 0, 1 or 255")
 
 
-def _effective_relay_idx(b: ChannelBindingPayload) -> int:
-    if b.role == lights_mod.ROLE_OFF:
-        return lights_mod.NO_PIN
-    if b.role == lights_mod.ROLE_SATELLITE:
-        # Satellites normally use NO_PIN (255); relay 0 is allowed as LED-only mirror
-        # on Bseed 2G Button 1 (where LED 1 is hardwired to Relay 1 / P24) when unwired.
-        return b.relay_idx if b.relay_idx in (0, 1) else lights_mod.NO_PIN
-    return b.relay_idx
-
-
 def _validate_no_shared_relays(bindings: list[ChannelBindingPayload]):
     seen_ch: set[int] = set()
     used_relays: set[int] = set()
@@ -172,14 +162,13 @@ def _validate_no_shared_relays(bindings: list[ChannelBindingPayload]):
         if b.channel in seen_ch:
             raise HTTPException(status_code=422, detail=f"Duplicate channel {b.channel}")
         seen_ch.add(b.channel)
-        relay_idx = _effective_relay_idx(b)
-        if relay_idx != lights_mod.NO_PIN:
-            if relay_idx in used_relays:
+        if b.role == lights_mod.ROLE_MASTER and b.relay_idx != lights_mod.NO_PIN:
+            if b.relay_idx in used_relays:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Two channels cannot share relay {relay_idx}",
+                    detail=f"Two MASTER channels cannot share relay {b.relay_idx}",
                 )
-            used_relays.add(relay_idx)
+            used_relays.add(b.relay_idx)
 
 
 def _encode_device_id(id: str) -> bytes:
@@ -404,7 +393,7 @@ def put_switch_channels(
 
     for b in data.bindings:
         scene_id = _normalize_scene_id(b.scene_id, session)
-        relay_idx = _effective_relay_idx(b)
+        relay_idx = lights_mod.NO_PIN if b.role != lights_mod.ROLE_MASTER else b.relay_idx
 
         # Ensure only one MASTER owns a given logical light_id across all switches
         if b.role == lights_mod.ROLE_MASTER and b.light_id:
@@ -478,12 +467,13 @@ def put_switch_channel(
     _validate_channel_binding(payload)
     scene_id = _normalize_scene_id(data.scene_id, session)
 
-    relay_idx = _effective_relay_idx(payload)
+    # Satellites never drive a local relay
+    relay_idx = lights_mod.NO_PIN if data.role != lights_mod.ROLE_MASTER else data.relay_idx
 
-    # Reject relay collision with another channel on the same switch
-    if relay_idx != lights_mod.NO_PIN:
+    # Reject relay collision with another MASTER channel on the same switch
+    if data.role == lights_mod.ROLE_MASTER and relay_idx != lights_mod.NO_PIN:
         for sibling in lights_mod.get_switch_channels(switch_id, session):
-            if sibling.channel != channel and sibling.role != lights_mod.ROLE_OFF and sibling.relay_idx == relay_idx:
+            if sibling.channel != channel and sibling.role == lights_mod.ROLE_MASTER and sibling.relay_idx == relay_idx:
                 raise HTTPException(
                     status_code=422,
                     detail=f"Channel {sibling.channel} already uses relay {relay_idx}; use PUT /devices/switches/{switch_id}/channels to update channels atomically",
@@ -643,7 +633,7 @@ def configure_device(data: ConfigureDevice, session: Session = Depends(get_sessi
         if data.bindings:
             for b in data.bindings:
                 scene_id = _normalize_scene_id(b.scene_id, session)
-                relay_idx = _effective_relay_idx(b)
+                relay_idx = lights_mod.NO_PIN if b.role != lights_mod.ROLE_MASTER else b.relay_idx
                 if b.role == lights_mod.ROLE_MASTER and b.light_id:
                     others = session.exec(
                         select(SwitchChannel).where(

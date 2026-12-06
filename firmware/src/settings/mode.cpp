@@ -52,13 +52,9 @@ namespace Mode {
                 for (uint8_t ch = 0; ch < Settings::board.channels && ch < Settings::MAX_CHANNELS; ++ch) {
                     Leds::set(Settings::board.led[ch], Leds::OFF);
                 }
-                Lights::showState(); // Turns off satellite LED-mirror relays while in CONNECTION mode
             }
 
-            else if (mode == LOCKED) {
-                Leds::off(); // Backlight too
-                Lights::showState(); // Turns off satellite LED-mirror relays while locked
-            }
+            else if (mode == LOCKED) Leds::off(); // Backlight too
 
         #endif
     }

@@ -69,6 +69,8 @@ def setup():
             for name, ddl in columns.items():
                 if name not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Non-MASTER channels never drive a local relay
+        conn.execute(text("UPDATE switchchannel SET relay_idx = 255 WHERE role != 1 AND relay_idx != 255"))
     _migrate_legacy_lights()
 
 
