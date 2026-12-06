@@ -37,6 +37,27 @@ namespace Lights {
             : Settings::MAX_CHANNELS;
     }
 
+    static bool _relayOwnedByMaster(uint8_t relayIdx) {
+        const uint8_t count = channelCount();
+        for (uint8_t i = 0; i < count; ++i) {
+            const auto& b = Settings::prefs.ch[i];
+            if (b.role == Settings::ROLE_MASTER && b.relayIdx == relayIdx) return true;
+        }
+        return false;
+    }
+
+    /* On Bseed 2G, Button 1's blue LED is hardwired to Relay 1 (P24) with board.led[0] == NO_PIN.
+     * When a SATELLITE channel has no dedicated LED pin and explicitly sets relayIdx < MAX_CHANNELS
+     * (and no MASTER owns that relay), drive that unwired relay to mirror the light's status LED. */
+    static bool _isSatelliteLedRelay(uint8_t ch) {
+        if (ch >= channelCount()) return false;
+        const auto& b = Settings::prefs.ch[ch];
+        return b.role == Settings::ROLE_SATELLITE
+            && Settings::board.led[ch] == Pins::NO_PIN
+            && b.relayIdx < Settings::MAX_CHANNELS
+            && !_relayOwnedByMaster(b.relayIdx);
+    }
+
     static void _applyLocal(uint8_t ch, bool on) {
         _on[ch] = on;
         const auto& b = Settings::prefs.ch[ch];
@@ -47,15 +68,21 @@ namespace Lights {
     }
 
     static void _showChannelLed(uint8_t ch) {
-        if (!Mode::is(Mode::Value::NORMAL)) return;
-        const uint8_t ledPin = Settings::board.led[ch];
-        if (ledPin == Pins::NO_PIN) return;
+        const bool show = Mode::is(Mode::Value::NORMAL)
+            && !isLocked(ch)
+            && Settings::prefs.ch[ch].role != Settings::ROLE_OFF
+            && _on[ch];
 
-        /* Locked channels keep their LED off */
-        if (isLocked(ch) || Settings::prefs.ch[ch].role == Settings::ROLE_OFF) {
-            Leds::set(ledPin, Leds::OFF);
-        } else {
-            Leds::set(ledPin, _on[ch] ? Leds::ON : Leds::OFF);
+        const uint8_t ledPin = Settings::board.led[ch];
+        if (ledPin != Pins::NO_PIN) {
+            if (Mode::is(Mode::Value::NORMAL)) {
+                Leds::set(ledPin, show ? Leds::ON : Leds::OFF);
+            }
+            return;
+        }
+
+        if (_isSatelliteLedRelay(ch)) {
+            Hardware::setRelay(Settings::prefs.ch[ch].relayIdx, show);
         }
     }
 
@@ -207,10 +234,13 @@ namespace Lights {
                 Settings::state.on[ch] = 0;
             } else if (b.role == Settings::ROLE_SATELLITE) {
                 _peerSynced[ch] = false;
+                if (_isSatelliteLedRelay(ch)) {
+                    relayOwned[b.relayIdx] = true;
+                }
             }
         }
 
-        /* Immediately turn off any physical relay no longer owned by an active MASTER channel */
+        /* Immediately turn off any physical relay no longer owned by an active MASTER or satellite LED mirror */
         for (uint8_t r = 0; r < Settings::MAX_CHANNELS; ++r) {
             if (!relayOwned[r]) {
                 Hardware::setRelay(r, false);
