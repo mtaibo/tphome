@@ -48,6 +48,14 @@ def mark_config_dirty(device_id: str):
     _set_config_synced(device_id, False)
 
 
+# When each switch last sent its BOOT log, so a bulk OTA knows the new image really started
+_last_boot: dict[str, float] = {}
+
+
+def last_boot(device_id: str) -> float:
+    return _last_boot.get(device_id, 0.0)
+
+
 def _push(event: str, data: dict):
     if _loop is None:
         return
@@ -271,6 +279,8 @@ def on_message(client, userdata, message):
 
     # BOOT or MQTT_CONNECTED log — the device just (re)connected, after its LWT if there was one
     if topic[0] == "tp" and topic[2] == "l" and payload[:1] in (b"\x01", b"\x20"):
+        if payload[:1] == b"\x01":
+            _last_boot[device_id] = time.time()
         _update_online(device_id, online=True)
         _broadcast_online(device_id, online=True)
         _reconcile_on_connect(device_id)

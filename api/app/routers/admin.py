@@ -10,6 +10,7 @@ import lights as lights_mod
 import json
 import struct
 import mqtt
+import ota as ota_mod
 import update
 
 router = APIRouter(tags=["Admin"])
@@ -30,6 +31,17 @@ class BlindPrefsPayload(BaseModel):
     down_time:       int
     down_pos:        int
     inverted_relays: bool
+
+
+class BulkOtaPayload(BaseModel):
+    target:          Optional[str] = None        # lights, blinds or all
+    ids:             Optional[list[str]] = None  # or these devices (switch ids, blind ids or logical lights)
+    version:         Optional[str] = None        # safety check: must match the active firmware
+    force:           bool = False                # also the ones already on that version
+    include_offline: bool = False                # also send to devices marked offline
+    concurrency:     int = 2                     # switches downloading at the same time
+    timeout:         int = 180                   # seconds to wait for each one to come back
+    dry_run:         bool = False                # only show the plan
 
 
 class LightPrefsPayload(BaseModel):
@@ -171,6 +183,32 @@ def set_pins(id: str, data: PinsPayload, session: Session = Depends(get_session)
     mqtt.mark_config_dirty(dev.id)
     _cmd(dev.id, CMD_SET_PINS, payload)
     return {"sent": "SET_PINS", "device": dev.id, "channels": data.channels, "config_synced": False}
+
+
+@router.post("/admin/ota", dependencies=[Depends(require_admin)])
+async def bulk_ota(body: BulkOtaPayload, session: Session = Depends(get_session)):
+    """Update every light switch or blind (or a list of devices) to the active firmware, a few at a time."""
+    if not 1 <= body.concurrency <= 10:
+        raise HTTPException(status_code=422, detail="concurrency must be between 1 and 10")
+    if not 30 <= body.timeout <= 900:
+        raise HTTPException(status_code=422, detail="timeout must be between 30 and 900 seconds")
+    target = body.target.strip().lower() if body.target else None
+    items = ota_mod.plan(target, body.ids, body.version, body.force, body.include_offline, session)
+    if body.dry_run:
+        return {"state": "dry_run", "devices": items}
+    if not any(i["status"] == "queued" for i in items):
+        return {"state": "nothing_to_do", "devices": items}
+    return await ota_mod.start(items, body.concurrency, body.timeout)
+
+
+@router.get("/admin/ota", dependencies=[Depends(require_admin)])
+def bulk_ota_status():
+    return ota_mod.snapshot() or {"state": "idle", "devices": []}
+
+
+@router.delete("/admin/ota", dependencies=[Depends(require_admin)])
+def bulk_ota_cancel():
+    return ota_mod.cancel()
 
 
 @router.post("/admin/{id}/ota", dependencies=[Depends(require_admin)])
