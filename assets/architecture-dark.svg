@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 156" width="840" height="156" role="img" aria-label="TPHome repository architecture">
+  <rect x="0.5" y="0.5" width="839" height="155" rx="12" fill="#121317" stroke="#282c35" stroke-width="1" />
+  <text x="24" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">MODULE</text>
+  <text x="176" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">ROLE</text>
+  <text x="638" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">STACK</text>
+  <line x1="0.5" y1="36" x2="839.5" y2="36" stroke="#282c35" stroke-width="1" />
+  <text x="24" y="61" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">firmware/</text>
+  <text x="176" y="61" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">4-layer zero-heap firmware (logic, network, settings, hardware)</text>
+  <text x="638" y="61" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">C++17 · PlatformIO</text>
+  <line x1="24" y1="76" x2="816" y2="76" stroke="#1d2027" stroke-width="1" />
+  <text x="24" y="101" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">api/</text>
+  <text x="176" y="101" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">FastAPI backend + Mosquitto config bundled into tpcloud</text>
+  <text x="638" y="101" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">Python · FastAPI · SQLite</text>
+  <line x1="24" y1="116" x2="816" y2="116" stroke="#1d2027" stroke-width="1" />
+  <text x="24" y="141" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">web/home</text>
+  <text x="176" y="141" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Interactive SVG floor plan and settings UI (in tpcloud)</text>
+  <text x="638" y="141" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">Vue 3 · Pinia · TPCloud UI</text>
+</svg>

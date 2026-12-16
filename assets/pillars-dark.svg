@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 215" width="840" height="215" role="img" aria-label="TPHome hardware and capabilities">
+  <rect x="0.5" y="0.5" width="839" height="214" rx="12" fill="#121317" stroke="#282c35" stroke-width="1" />
+  <text x="24" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">HARDWARE</text>
+  <text x="232" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">STATUS &amp; CAPABILITIES</text>
+  <line x1="0.5" y1="36" x2="839.5" y2="36" stroke="#282c35" stroke-width="1" />
+  <text x="24" y="61" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">ESP8266 Blinds</text>
+  <text x="24" y="78" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">Matismo WIP100 · v2.4.1</text>
+  <text x="232" y="61" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">4 blinds running at home with calibrated travel timing, interlocked relays,</text>
+  <text x="232" y="78" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">20% first-press stop, zero-heap C++17 loop and flash-persisted admin lock.</text>
+  <line x1="24" y1="95" x2="816" y2="95" stroke="#1d2027" stroke-width="1" />
+  <text x="24" y="120" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">BK7231N Lights</text>
+  <text x="24" y="137" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">Bseed T34 1G/2G · v2.1.2</text>
+  <text x="232" y="120" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">13 switches (16 lights) running unified LibreTiny firmware with ISR touch,</text>
+  <text x="232" y="137" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">multi-way switching, 2 s hold scenes, remote admin override and UF2 OTA.</text>
+  <line x1="24" y1="154" x2="816" y2="154" stroke="#1d2027" stroke-width="1" />
+  <text x="24" y="179" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Discovery &amp; OTA</text>
+  <text x="24" y="196" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">tp/{ID}/* · def/{MAC4}/*</text>
+  <text x="232" y="179" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Fresh switches self-announce for panel assignment; 10-min AP fallback at</text>
+  <text x="232" y="196" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">192.168.4.1; individual or bulk OTA rollouts served over LAN port 80.</text>
+</svg>
