@@ -1,99 +1,63 @@
-<div align="center">
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/banner/dark.svg">
-  <img src="images/banner/light.svg" alt="TPHome" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg" />
+  <img alt="TPHome — Home automation, from the chip to the browser." src="./assets/hero-light.svg" width="640" />
 </picture>
 
-<br/>
-<br/>
+<p>
+  <a href="https://www.migueltaibo.com/tphome"><strong>Read more</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/mtaibo/tpcloud">TPCloud</a> &nbsp;·&nbsp;
+  <a href="https://github.com/mtaibo/tpcloud/tree/main/web/home">Control panel</a>
+</p>
 
-**Home automation, from the chip to the browser.**
-
-<br/>
-
-![Status](https://img.shields.io/badge/status-active-brightgreen)
-![Hardware](https://img.shields.io/badge/hardware-ESP8266-lightgrey)
-![Made with](https://img.shields.io/badge/made%20with-C%2B%2B%20%7C%20Python%20%7C%20Vue-blue)
-
-</div>
-
----
-
-TPHome is the home automation system that runs my house. I replaced the factory firmware on commercial blind controllers with my own, and built every layer on top of it: C++ firmware on the chips, a Python backend on a Raspberry Pi, and a Vue control panel with a live floor plan of the house. It's one of the modules of my personal cloud, [tpcloud](https://github.com/mtaibo/tpcloud), and it's also a tab in my native app, [tpapp](https://github.com/mtaibo/tpapp).
+The home automation system running my house. I replaced the factory firmware on commercial Wi-Fi blind controllers and light switches with my own C++17 firmware, built a 2-byte binary MQTT protocol and a FastAPI backend on a Raspberry Pi, and wired it into [TPCloud](https://github.com/mtaibo/tpcloud) — driving a live SVG floor plan in [`web/home`](https://github.com/mtaibo/tpcloud/tree/main/web/home) and the native iPhone, Mac and Linux apps.
 
 ## Why I built it
 
-I got tired of needing a different app, account and cloud for every brand of device in the house. They barely talk to each other, they stop working when the internet goes down, and none of them let me change how a device behaves. So I opened the switches, flashed my own firmware, and wrote the rest.
+Commercial smart switches lock you into vendor clouds, break without internet and won't let you change how a physical button behaves. So I opened the switches, dumped their flash and wrote the entire stack myself:
 
-- **Local first** — the devices only talk to a broker on my LAN, with no vendor cloud involved
-- **No black boxes** — every byte on the wire is my own binary protocol
-- **My rules** — a blind stops at 20% on the first press down and only closes fully on the second
-- **One screen** — every device in the house on a single floor plan, on the web or on my phone
+- **Local first** — switches talk only to a Mosquitto broker on the LAN, with zero vendor cloud in the path.
+- **No black boxes** — every byte on the wire is my own binary MQTT protocol.
+- **Custom behaviour** — blinds stop at 20 % on the first press down and close fully on the second; light switches support multi-way switching, 2 s scenes and hardware lock.
+- **One floor plan** — every blind and light in the house controlled from a single live SVG map on web and native apps.
 
-## The system
+## What's inside
 
-<table>
-<tr>
-<td width="33%" valign="top">
-
-### 🔌 [`firmware`](firmware/)
-Custom firmware flashed over the factory one on commercial switches. Motor state machine with position tracking, triple-button input, LED feedback, binary MQTT protocol, WiFi provisioning through an access point, and OTA updates.
-
-**C++17 · PlatformIO · Arduino**
-
-</td>
-<td width="33%" valign="top">
-
-### ⚙️ [`api`](api/)
-Backend on the Raspberry Pi next to a Mosquitto broker. Bridges REST commands to MQTT, parses device state, persists it, pushes live events over WebSocket, discovers and provisions new devices, and serves firmware for OTA.
-
-**Python · FastAPI · Mosquitto · SQLite**
-
-</td>
-<td width="33%" valign="top">
-
-### 🗺️ [`web/home`](https://github.com/mtaibo/tpcloud/tree/main/web/home) (in tpcloud)
-Control panel in TPCloud's iOS-style UI, with an interactive SVG floor plan of the house. Tap a blind on the plan or its tile to slide it to any position, and manage devices, map placement, firmware and logs from the settings. It lives in tpcloud with the rest of the web apps and its shared look; this repo is everything below it.
-
-**Vue 3 · Pinia · TPCloud UI**
-
-</td>
-</tr>
-</table>
+| Component | What it does | Stack |
+|---|---|---|
+| **[`firmware/`](firmware/)** | Custom firmware for ESP8266 blinds and BK7231N 1G/2G light switches: non-blocking state machines, ISR touch, multi-way switching, 2 s scenes, AP provisioning and local OTA. | `C++17 · PlatformIO · Arduino · LibreTiny` |
+| **[`api/`](api/)** | FastAPI backend bundled into the `tpcloud` binary alongside Mosquitto: bridges REST/WebSocket to binary MQTT, persists SQLite state, runs scenes, provisions new switches and manages bulk OTA rollouts. | `Python · FastAPI · Mosquitto · SQLite` |
+| **[`web/home`](https://github.com/mtaibo/tpcloud/tree/main/web/home)** | Live interactive SVG floor plan and settings UI (in `tpcloud`), shared with the iPhone, Mac and Linux apps. | `Vue 3 · Pinia · TPCloud UI` |
 
 ## Architecture
 
 ```
-          browser                      tpapp (iOS · macOS)
-             │                                 │
-             └───────────────┬─────────────────┘
-                             │ HTTPS · WSS
-┌────────────────────────────▼─────────────────────────────┐
-│                 tpcloud gateway · Caddy                   │
-│        /home and /home/api · protected by auth            │
-└───────────────┬──────────────────────────┬───────────────┘
-                │                          │
-┌───────────────▼────────────┐ ┌───────────▼───────────────┐
-│ control panel (in tpcloud) │ │           api/             │
-│ Vue 3 · served by gateway  │ │  FastAPI · SQLite · OTA    │
-└────────────────────────────┘ └───────────┬───────────────┘
-                                           │ MQTT (binary)
-                               ┌───────────▼───────────────┐
-                               │   Mosquitto broker (LAN)   │
-                               └───────────┬───────────────┘
-                                           │ WiFi
-                               ┌───────────▼───────────────┐
-                               │        firmware/           │
-                               │  blind switches · ESP8266  │
-                               └───────────────────────────┘
+            browser · iPhone · Mac · Linux
+                          │ HTTPS · WSS
+             ┌────────────▼────────────┐
+             │  tpcloud gateway (Caddy)│
+             │  /home · /home/api      │
+             └────────────┬────────────┘
+                          │
+       ┌──────────────────┴──────────────────┐
+       ▼                                     ▼
+  web/home (tpcloud)                    api/ (home-api)
+  live SVG floor plan                   FastAPI · SQLite · OTA
+                                             │ binary MQTT
+                                   ┌─────────▼─────────┐
+                                   │  Mosquitto (LAN)  │
+                                   └─────────┬─────────┘
+                                             │ Wi-Fi
+                              ┌──────────────┴──────────────┐
+                              ▼                             ▼
+                   4 × ESP8266 blinds          13 × BK7231N switches
 ```
 
-Everything above the switches runs on the Raspberry Pi as part of [tpcloud](https://github.com/mtaibo/tpcloud): its single `tpcloud` file carries this repo's API and a Mosquitto broker, and runs both when Home is turned on. TPHome doesn't have its own reverse proxy or web app: tpcloud's gateway puts the API behind the same login as the rest of my services, and the control panel is one of tpcloud's web apps.
+Everything above the switches runs on the Raspberry Pi inside [TPCloud](https://github.com/mtaibo/tpcloud): the single `tpcloud` binary ships this repo's API and Mosquitto and supervises both when Home is enabled. TPCloud's gateway puts `/home` and `/home/api` behind the same sign-in and exposes only `/firmware` on LAN port 80 for switch OTA downloads.
 
 ## How it works
 
-Pressing "down" on a blind, from the floor plan:
+Pressing "down" on a blind from the floor plan:
 
 ```
 Frontend sends POST /commands/B0101/down
@@ -102,124 +66,88 @@ Frontend sends POST /commands/B0101/down
 API publishes 0xC1 to tp/B0101/c
         │
         ▼
-Switch receives the byte, closes the relay and starts the motor
+Switch closes the interlocked relay and starts the motor
         │
         ▼
-Switch publishes a 2-byte state (position + motor state) every second while moving
+Switch publishes 2-byte state (position + motor state) every second
         │
         ▼
-API parses it, saves it to SQLite and pushes a WebSocket event
-        │
-        ▼
-Floor plan animates the blind in real time
+API persists to SQLite and pushes a WebSocket event → floor plan animates live
 ```
 
-### The protocol
+### Binary MQTT protocol
 
-Every message on the wire is binary, and the first byte says what it is. Each device has an ID like `B0102` (blind, zone 01, device 02) and its own set of topics:
+Every device has an ID like `B0102` (blind, zone 01, device 02) or `L0101` (light) and uses compact binary payloads:
 
 | Topic | Direction | Purpose |
 |---|---|---|
-| `tp/{ID}/c` | to device | Control: `0x00`–`0x64` sets a position, `0xC0` up, `0xC1` down, `0xC2` stop, `0xC3` ping, `0xC4` state |
-| `tp/{ID}/a` | to device | Admin: OTA, reboot, factory reset, device info, position override, preferences, lock |
-| `tp/{ID}/s` | from device | State: 2 bytes, position (0–100) and motor state |
-| `tp/a/c` | to all | Broadcast: every device answers with its ID, after a random delay so they don't collide |
+| `tp/{ID}/c` | to device | Control: `0x00`–`0x64` target position, `0xC0` up, `0xC1` down, `0xC2` stop, `0xC3` ping, `0xC4` state, relay toggles |
+| `tp/{ID}/a` | to device | Admin: OTA update, reboot, factory reset, device info, calibration, preferences, hardware lock |
+| `tp/{ID}/s` | from device | State: 2-byte position/relay + status; broker publishes `0xFF` Last Will on disconnect |
+| `tp/a/c` | broadcast | Discovery: every switch replies with its ID after a jittered delay |
 
-If a switch drops off the network, the broker publishes its last will (`0xFF`) on its state topic and the API marks it offline straight away.
+Fresh switches derive a temporary ID from their MAC and announce on `def/{MAC4}/s`, showing up as pending in the panel until assigned a zone and ID. If a switch loses Wi-Fi or the broker, pressing its button in connection mode opens a 10-minute AP at `http://192.168.4.1` for new credentials.
 
-An admin can **lock** a blind from the device settings. The switch turns off every LED and its backlight, ignores its buttons, and refuses any movement until it's unlocked. The lock is stored in flash, so a reboot or a power cut doesn't clear it. Only tpcloud admins can lock or unlock: the API asks tpcloud's auth service on every call. While a blind is locked, the API also refuses movement, factory reset and deletion. If the switch was offline when it was locked or unlocked, the API sends the change again when it reconnects. Needs firmware 2.3.0 or later.
+### Firmware design
 
-### Adding a new device
+Split into four strict layers (`logic/` → `network/` → `settings/` → `hardware/`) so porting to a new MCU only touches `hardware/`. Constraints enforced for the 80 KB RAM ESP8266:
 
-```
-Fresh switch boots with no ID
-        │
-        ▼
-Derives a temporary ID from its MAC and announces itself on def/{MAC4}/s
-        │
-        ▼
-Shows up as "pending" in the control panel's device settings
-        │
-        ▼
-I assign it a zone and number, the API sends the ID to def/{MAC4}/a
-        │
-        ▼
-Switch saves the ID to flash, reboots and starts listening on tp/{ID}/*
-```
-
-If a switch can't reach the WiFi or the broker, a short press on the middle button in connection mode turns it into an access point named after its ID. Connecting to it and opening `http://192.168.4.1` shows a form to enter new WiFi and MQTT credentials. The access point closes and the switch reboots after 10 minutes without a configuration.
-
-### Inside the firmware
-
-The firmware is split into four layers, each one only depending on the ones below it, so porting to a new chip only means rewriting `hardware/`:
-
-| Layer | Responsibility |
-|---|---|
-| `logic/` | Device behaviour: blind motor, buttons, LEDs, button-to-action mapping |
-| `network/` | WiFi, MQTT, OTA and access-point provisioning |
-| `settings/` | Device ID, credentials and preferences persisted in flash |
-| `hardware/` | Pin drivers and chip-specific code |
-
-A few rules I kept to, since the ESP8266 only has 80KB of RAM:
-
-- **Non-blocking loop** — everything runs on `millis()` timers, and the only wait is a 10 ms idle at the end of each loop so the WiFi modem can sleep between beacons. Nothing that blocks (MQTT reconnects, OTA, access point) runs while the motor is moving
-- **No dynamic allocation** — no `new`, `malloc` or `std::vector`, all state lives in fixed structs
-- **Packed structs** — anything written to flash or sent over MQTT has a predictable byte layout
-- **Low power when offline** — a switch that can't reach the router turns its radio off between reconnect attempts, and reboots itself after 15 minutes offline
-
-The blind's position is tracked from time, not from a sensor: each direction has a calibrated travel time, and the motor state machine (`IDLE → MOVING → STOPPING`, with a `WAITING` pause before reversing direction) accumulates the position every loop tick. The relays are interlocked so both directions can never be on at once, and the wiring can be inverted from the preferences without reflashing.
+- **Zero dynamic heap** — no `new`, `malloc` or `std::vector`; all state lives in fixed, packed structs.
+- **Non-blocking loop** — `millis()` timers with a 10 ms modem-sleep idle; nothing blocking (MQTT reconnect, OTA, AP) runs while a blind motor is moving.
+- **Hardware safety & controls** — software-interlocked blind relays, ISR touch handling on Bseed capacitive switches, 2 s button-hold scenes, and flash-persisted hardware lock (only TPCloud admins can lock or override locked devices).
 
 ## Hardware
 
-| Device | Chip | Status |
-|---|---|---|
-| Matismo WIP100 blind controller | TYWE3S · ESP8266 | ✅ Supported |
-| BK7231N-based switches | CB3S / T34 · BK7231N | 🚧 In development |
-
-Support for BK7231N chips (newer revisions of the same blind controller, and light switches) is in progress through LibreTiny. The build environments are there, but the drivers aren't finished yet.
+| Device | Chip | Running at home | Status |
+|---|---|---|---|
+| Matismo WIP100 blind controller | TYWE3S · ESP8266 | 4 blinds (`v2.4.1`) | Supported |
+| Bseed T34 1G / 2G light switches | CB3S / T34 · BK7231N | 13 switches / 16 lights (`v2.1.2`) | Supported |
+| BK7231N blind controller | BK7231N | — | Build env ready, pin map pending |
 
 ## Tech stack
 
 | Layer | Technology |
 |---|---|
-| **Firmware** | C++17 · Arduino ESP8266 Core · PlatformIO · PubSubClient |
-| **API** | FastAPI · Python · SQLModel · SQLite |
-| **Messaging** | Mosquitto (MQTT) · custom binary protocol · WebSocket |
-| **Control panel** | Vue 3 · Composition API · Pinia · TPCloud's shared UI, in [tpcloud's `web/home`](https://github.com/mtaibo/tpcloud/tree/main/web/home) |
-| **Hosting** | Inside the `tpcloud` server (`home-api` and `mqtt-broker` processes) · Raspberry Pi · behind the tpcloud gateway |
+| **Firmware** | C++17 · PlatformIO · Arduino ESP8266 Core · LibreTiny (BK7231N) · PubSubClient |
+| **API** | Python · FastAPI · SQLModel · SQLite |
+| **Messaging** | Mosquitto (MQTT) · custom 2-byte binary protocol · WebSocket |
+| **Control panel** | Vue 3 · Pinia · TPCloud UI ([`tpcloud/web/home`](https://github.com/mtaibo/tpcloud/tree/main/web/home)) |
 
 ## How to run
 
-The API and the broker come with [TPCloud](https://github.com/mtaibo/tpcloud), so there's nothing to install from this repo on the server. On the Linux machine that runs it:
+### Server (via TPCloud)
+
+The API and broker ship inside [TPCloud](https://github.com/mtaibo/tpcloud):
 
 ```bash
-curl -fsSL https://tpcloud.migueltaibo.com/install | sh   # then say yes to Home in the setup
-# or, on a server that already has TPCloud:
+curl -fsSL https://tpcloud.migueltaibo.com/install | sh   # enable Home during setup
+# or on an existing TPCloud server:
 sudo tpcloud module enable home
 ```
 
-That starts the API and Mosquitto (port 1883 on the local network, where the switches connect), serves the control panel at `/home` and the API at `/home/api`, and adds the `tphome` command to move the blinds from the server's terminal (`tphome --blind B0101 down`). Home's settings (WiFi and MQTT) live in `/var/lib/tpcloud/home/home.env`.
-
-With Docker instead, start tpcloud's [compose file](https://github.com/mtaibo/tpcloud/blob/main/docker-compose.yml) first, then this one: the API joins its `tpcloud_gateway` network.
+With Docker instead (after starting TPCloud's compose stack so `tpcloud_gateway` exists):
 
 ```bash
-git clone https://github.com/mtaibo/tphome
-cd tphome
-cp .env.example .env    # WiFi, MQTT and database values, shared by the API and the firmware
-docker compose up --build -d
+git clone https://github.com/mtaibo/tphome && cd tphome
+cp .env.example .env
+docker compose up -d --build
 ```
 
-### Flashing a switch
+### Building and flashing firmware
 
-The firmware runs on the physical switches, not on the server. The first flash needs a USB-TTL adapter at **3.3V** (never 5V) wired to the chip's TX, RX, GND and VCC, with GPIO 0 pulled to GND on power-up to enter the bootloader.
-
-The build takes the WiFi and broker values from this repo's `.env` (`cp .env.example .env`, with `MQTT_IP` set to the server's address on the local network):
+First flash requires a **3.3 V** USB-TTL adapter (never 5 V). Credentials are generated from root `.env`:
 
 ```bash
 cd firmware
-pip install -r requirements.txt   # PlatformIO and esptool
-./build.sh                        # build, generating the credentials header from .env
-./build.sh flash                  # build and flash over serial
+pip install -r requirements.txt
+./build.sh                        # build blind_esp8266 (default)
+./build.sh light_bk7231           # build unified 1G/2G BK7231N light firmware
+./build.sh all                    # build all supported targets
+./build.sh flash blind_esp8266    # build and flash over serial
 ```
 
-After that, updates go over the air: upload the binary in the control panel's firmware manager, activate it, and trigger the OTA from each device's settings. The switch downloads it from the Pi and reboots into the new version.
+Subsequent updates ship over the air (individually or in bulk) from the Home firmware screen in TPCloud.
+
+---
+
+<sub>Part of <a href="https://www.migueltaibo.com">migueltaibo.com</a> &nbsp;·&nbsp; <a href="https://github.com/mtaibo">GitHub</a> &nbsp;·&nbsp; <a href="https://github.com/mtaibo/tpcloud">TPCloud</a></sub>
