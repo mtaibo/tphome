@@ -25,7 +25,9 @@ def require_admin(request: Request) -> dict:
     except (urllib.error.URLError, TimeoutError, ValueError):
         raise HTTPException(status_code=503, detail="Auth service unavailable")
 
-    if user.get("is_admin") is not True:
+    # A home-route token (tpcloud's `?ht=`, a stand-in for a session to fetch files at home) is
+    # never enough to manage the house.
+    if user.get("home") or user.get("is_admin") is not True:
         raise HTTPException(status_code=403, detail="Admin only")
     return user
 
@@ -43,4 +45,4 @@ def is_admin(request: Request) -> bool:
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
         return False
 
-    return user.get("is_admin") is True
+    return user.get("is_admin") is True and not user.get("home")

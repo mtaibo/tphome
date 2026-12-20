@@ -32,8 +32,22 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+def _same_origin(websocket: WebSocket) -> bool:
+    """A browser always says which page opens a socket. The session cookie also goes along from
+    another subdomain of the same site, so only a page of this very address may listen to the house
+    (the apps send no Origin)."""
+    origin = websocket.headers.get("origin")
+    if origin is None:
+        return True
+    host = (websocket.headers.get("host") or "").lower()
+    return bool(host) and origin.rstrip("/").lower() in (f"https://{host}", f"http://{host}")
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    if not _same_origin(websocket):
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket)
 
     try:
